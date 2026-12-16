@@ -195,6 +195,14 @@ public:
         g.setColour (tema.textoSuave);
         g.setFont (juce::FontOptions (13.0f * escalaLetra));
         g.drawText (mensaje, areaEstado, juce::Justification::centredLeft, false);
+        if (grabando.load())
+        {
+            g.setColour (juce::Colour (0xffd92b2b));
+            g.setFont (juce::FontOptions (14.0f * escalaLetra, juce::Font::bold));
+            g.drawText (textoRelojGrabacion(),
+                        areaEstado.withTrimmedRight (64),
+                        juce::Justification::centredRight, false);
+        }
         // Logo en la esquina, sin estorbar
         if (simboloJzare.isValid())
             g.drawImage (simboloJzare,
@@ -326,7 +334,7 @@ public:
             botonExplorador.setBounds (filaSubvistas.removeFromRight (116).reduced (3, 3));
             botonPlugins.setBounds (filaSubvistas.removeFromRight (142).reduced (3, 3));
             // Transporte al centro con tiempo grande.
-            const int anchoTransporte = 92 + 88 + 88 + 104 + 132 + 92 + 110 + 210;
+            const int anchoTransporte = 92 + 88 + 88 + 104 + 132 + 92 + 110 + 210 + 158;
             auto centro = filaTransporte.withSizeKeepingCentre (anchoTransporte,
                                                                 filaTransporte.getHeight());
             botonAtras.setBounds (centro.removeFromLeft (92).reduced (3, 3));
@@ -338,6 +346,7 @@ public:
             botonGrabarMidi.setBounds (filaTransporte.removeFromLeft (112).reduced (3, 3));
             etiquetaPosicion.setFont (juce::FontOptions (28.0f, juce::Font::bold));
             etiquetaPosicion.setBounds (centro.removeFromLeft (210));
+            etiquetaRelojGrabacion.setBounds (centro.removeFromLeft (158));
             etiquetaTempo.setFont (juce::FontOptions (20.0f, juce::Font::bold));
             etiquetaTempo.setBounds (centro.removeFromLeft (92));
             sliderTempo.setBounds (centro.removeFromLeft (110).reduced (3, 6));
@@ -346,7 +355,7 @@ public:
         {
             etiquetaPosicion.setFont (juce::FontOptions (19.0f, juce::Font::bold));
             etiquetaTempo.setFont (juce::FontOptions (17.0f, juce::Font::bold));
-            const int anchoTransporte = 92 + 88 + 88 + 104 + 132 + 82 + 104 + 180;
+            const int anchoTransporte = 92 + 88 + 88 + 104 + 132 + 82 + 104 + 180 + 158;
             auto centro = filaTransporte.withSizeKeepingCentre (anchoTransporte,
                                                                 filaTransporte.getHeight());
             botonAtras.setBounds (centro.removeFromLeft (92).reduced (3, 3));
@@ -357,6 +366,7 @@ public:
             etiquetaTempo.setBounds (centro.removeFromLeft (82));
             sliderTempo.setBounds (centro.removeFromLeft (104).reduced (3, 6));
             etiquetaPosicion.setBounds (centro.removeFromLeft (180));
+            etiquetaRelojGrabacion.setBounds (centro.removeFromLeft (158));
             botonGrabarAudio.setBounds (filaTransporte.removeFromLeft (122).reduced (3, 3));
             botonGrabarMidi.setBounds (filaTransporte.removeFromLeft (112).reduced (3, 3));
             botonSegundaPantalla.setBounds (filaTransporte.removeFromRight (128).reduced (3, 3));
@@ -979,8 +989,10 @@ private:
         botonParar.onClick = [this]
         {
             tocando = false;
-            grabando = false;
+            actualizarGrabando (false);
             botonGrabar.setToggleState (false, juce::dontSendNotification);
+            botonGrabarAudio.setToggleState (false, juce::dontSendNotification);
+            botonGrabarMidi.setToggleState (false, juce::dontSendNotification);
             muestrasTocadas = 0;
             mensaje = "Parado";
             repaint();
@@ -1001,7 +1013,7 @@ private:
             }
             else
             {
-                grabando = botonGrabar.getToggleState();
+                actualizarGrabando (botonGrabar.getToggleState());
                 if (grabando)
                     tocando = true;
                 mensaje = grabando ? "Grabando en la pista armada..."
@@ -1016,7 +1028,7 @@ private:
         botonGrabarAudio.setClickingTogglesState (true);
         botonGrabarAudio.onClick = [this]
         {
-            grabando = botonGrabarAudio.getToggleState();
+            actualizarGrabando (botonGrabarAudio.getToggleState());
             mensaje = grabando ? "Grabando audio con cuenta de entrada..."
                                : "Audio guardado en el proyecto";
             repaint();
@@ -1028,7 +1040,7 @@ private:
         botonGrabarMidi.setClickingTogglesState (true);
         botonGrabarMidi.onClick = [this]
         {
-            grabando = botonGrabarMidi.getToggleState();
+            actualizarGrabando (botonGrabarMidi.getToggleState());
             mensaje = grabando ? "Grabando MIDI, toca tu teclado..."
                                : "Notas MIDI guardadas en el proyecto";
             repaint();
@@ -1065,10 +1077,22 @@ private:
         };
         addAndMakeVisible (sliderTempo);
 
+        if (grabando.load())
+            etiquetaRelojGrabacion.setText (textoRelojGrabacion(),
+                                           juce::dontSendNotification);
         etiquetaPosicion.setText ("1.1", juce::dontSendNotification);
         etiquetaPosicion.setFont (juce::FontOptions (19.0f, juce::Font::bold));
         etiquetaPosicion.setJustificationType (juce::Justification::centred);
         addAndMakeVisible (etiquetaPosicion);
+
+        // Reloj de grabacion: GRABANDO m:ss con punto rojo parpadeante.
+        etiquetaRelojGrabacion.setText ("", juce::dontSendNotification);
+        etiquetaRelojGrabacion.setFont (juce::FontOptions (17.0f, juce::Font::bold));
+        etiquetaRelojGrabacion.setJustificationType (juce::Justification::centred);
+        etiquetaRelojGrabacion.setColour (juce::Label::textColourId,
+                                          juce::Colour (0xffd92b2b));
+        etiquetaRelojGrabacion.setTooltip ("Tiempo que llevas grabando");
+        addAndMakeVisible (etiquetaRelojGrabacion);
 
         botonPlugins.setButtonText (juce::String::fromUTF8 ("\u2699 Efectos VST3"));
         botonPlugins.setTooltip ("Instalar y cargar plugins VST3");
@@ -4448,6 +4472,35 @@ private:
     }
 
     //==================================================================
+    // Reloj de grabacion: empieza en 0:00, se detiene y reinicia al parar.
+    void actualizarGrabando (bool activo)
+    {
+        if (activo && ! grabando.load())
+            inicioGrabacionMs = juce::Time::getMillisecondCounter();
+        grabando = activo;
+        if (! activo)
+        {
+            inicioGrabacionMs = 0;
+            etiquetaRelojGrabacion.setText ("", juce::dontSendNotification);
+        }
+        else
+        {
+            etiquetaRelojGrabacion.setText (textoRelojGrabacion(),
+                                           juce::dontSendNotification);
+        }
+    }
+
+    juce::String textoRelojGrabacion() const
+    {
+        const auto ahora = juce::Time::getMillisecondCounter();
+        const double segundos = inicioGrabacionMs > 0
+            ? (double) (ahora - inicioGrabacionMs) / 1000.0 : 0.0;
+        // Punto rojo parpadeante: visible medio segundo, oculto medio.
+        const bool puntoVisible = (ahora / 500) % 2 == 0;
+        return juce::String::fromUTF8 (puntoVisible ? "\u25cf " : "   ")
+             + "GRABANDO " + formatoMinutos (segundos);
+    }
+
     void timerCallback() override
     {
         nivelMaster = nivelMaster.load() * 0.86f;
@@ -4565,6 +4618,7 @@ private:
 
     std::atomic<bool> tocando { false };
     std::atomic<bool> grabando { false };
+    juce::uint32 inicioGrabacionMs = 0;
     std::atomic<bool> metronomo { true };
     std::atomic<int> compasNumerador { 4 };
     std::atomic<int> compasDenominador { 4 };
@@ -4585,7 +4639,8 @@ private:
                          areaPanelPluginsRect, areaInspector, areaCarpeta;
     int pestanaCarpeta = 0; // 0 Efectos, 1 Instrumentos, 2 VST3
 
-    juce::Label titulo, etiquetaTempo, etiquetaPosicion, etiquetaMaster,
+    juce::Label titulo, etiquetaTempo, etiquetaPosicion,
+                etiquetaRelojGrabacion, etiquetaMaster,
                 etiquetaPlugin;
     juce::ComboBox selectorTema, selectorInstrumentos, selectorEfectos;
     juce::TextButton botonVerticalHorizontal, botonAtras, botonPlay, botonParar,
