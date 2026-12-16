@@ -21,6 +21,8 @@ juce_add_gui_app(JzareDAW
     PRODUCT_NAME "Jzare DAW"
     COMPANY_NAME "Jzare"
     BUNDLE_ID com.jzare.daw
+    ICON_BIG jzare-icono.png
+    ICON_SMALL jzare-icono.png
 )
 
 target_sources(JzareDAW PRIVATE
