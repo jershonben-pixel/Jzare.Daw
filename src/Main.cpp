@@ -1110,22 +1110,10 @@ private:
         addAndMakeVisible (editorContrasena);
         boton (botonIniciarSesion, "Iniciar sesion",
                "Sincroniza tus proyectos entre celular, laptop y web");
-        botonIniciarSesion.onClick = [this]
-        {
-            etiquetaProyecto.setText ("Sesion iniciada: "
-                + editorCorreo.getText()
-                + " (sincronizacion al conectar tu cuenta)",
-                juce::dontSendNotification);
-            mensaje = "Sesion iniciada";
-        };
+        botonIniciarSesion.onClick = [this] { cuentaSupabase (false); };
         boton (botonCrearCuenta, "Crear cuenta",
                "Crea tu cuenta Jzare para sincronizar");
-        botonCrearCuenta.onClick = [this]
-        {
-            etiquetaProyecto.setText ("Cuenta creada: "
-                + editorCorreo.getText(), juce::dontSendNotification);
-            mensaje = "Cuenta creada";
-        };
+        botonCrearCuenta.onClick = [this] { cuentaSupabase (true); };
 
         // Automatizacion avanzada + MIDI
         selectorParametroAuto.addItemList (
@@ -1328,6 +1316,45 @@ private:
             return true;
         }
         return false;
+    }
+
+    // Cuenta Jzare en Supabase: misma cuenta en app, DAW y web.
+    void cuentaSupabase (bool crear)
+    {
+        auto correo = editorCorreo.getText().trim();
+        auto contrasena = editorContrasena.getText();
+        etiquetaProyecto.setText (crear ? "Creando cuenta..."
+                                        : "Iniciando sesion...",
+                                  juce::dontSendNotification);
+        juce::Thread::launch ([this, correo, contrasena, crear]
+        {
+            auto ruta = crear ? "/auth/v1/signup"
+                              : "/auth/v1/token?grant_type=password";
+            juce::URL url ("https://qviucpenguavtmmdlavr.supabase.co"
+                           + juce::String (ruta));
+            auto cuerpo = "{\"email\":\"" + correo
+                        + "\",\"password\":\"" + contrasena + "\"}";
+            int codigo = 0;
+            auto respuesta = url.withPOSTData (cuerpo)
+                .readEntireTextStream (false, nullptr, nullptr,
+                    "apikey: sb_publishable_Wh2GdikCQQbTJkYMm2E38Q_WLeAO3Eb\r\n"
+                    "Content-Type: application/json",
+                    15000, nullptr, &codigo);
+            juce::MessageManager::callAsync ([this, correo, crear, codigo, respuesta]
+            {
+                bool ok = codigo >= 200 && codigo < 300;
+                etiquetaProyecto.setText (
+                    ok ? (crear ? "Cuenta creada: " + correo
+                                : "Sesion iniciada: " + correo
+                                      + ". Proyectos sincronizados.")
+                       : "No se pudo completar (codigo "
+                             + juce::String (codigo) + "). "
+                             + respuesta.substring (0, 120),
+                    juce::dontSendNotification);
+                mensaje = ok ? "Cuenta Jzare conectada" : "Revisa tu cuenta";
+                repaint();
+            });
+        });
     }
 
     void guardarVersion()
