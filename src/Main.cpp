@@ -1330,14 +1330,14 @@ private:
         {
             auto ruta = crear ? "/auth/v1/signup"
                               : "/auth/v1/token?grant_type=password";
-            juce::URL url ("https://qviucpenguavtmmdlavr.supabase.co"
+            juce::URL url ("https://rglmqewnpsfpnhdsjyqd.supabase.co"
                            + juce::String (ruta));
             auto cuerpo = "{\"email\":\"" + correo
                         + "\",\"password\":\"" + contrasena + "\"}";
             int codigo = 0;
             auto respuesta = url.withPOSTData (cuerpo)
                 .readEntireTextStream (false, nullptr, nullptr,
-                    "apikey: sb_publishable_Wh2GdikCQQbTJkYMm2E38Q_WLeAO3Eb\r\n"
+                    "apikey: sb_publishable_GyYqA1mss95k-FCfkROhIg_Elwn8IR6\r\n"
                     "Content-Type: application/json",
                     15000, nullptr, &codigo);
             juce::MessageManager::callAsync ([this, correo, crear, codigo, respuesta]
