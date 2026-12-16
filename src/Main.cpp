@@ -10,21 +10,43 @@
 #include <cmath>
 #include <vector>
 
-// Jzare DAW - etapa 2: estudio con tres modos de interfaz.
-//  - Principiante (estilo BandLab): botones grandes, barra del master
-//    protagonista, automatizacion sencilla e idea rapida.
-//  - Avanzado Ableton: boton vertical/horizontal (Semilla clips en
-//    columnas / Rio arreglo a lo largo).
-//  - Avanzado FL: channel rack, playlist y piano roll.
-// Las funciones (transporte, automatizacion, barra del master, temas)
-// estan en los tres modos, cada una al estilo de su modo.
-// Interfaz predeterminada Blanco turquesa VST3, como los plugins.
+// Jzare DAW 0.3.1 - tres modos con navegacion unificada.
+//  - Principiante (BandLab), Avanzado Ableton (Sesion), Avanzado FL
+//    (Patrones). Todas las herramientas estan en los tres modos:
+//    Cuadricula, Arreglo, Patrones, Piano Roll y Mezclador.
+//  - Colores fijos por pista en todas las vistas y temas.
+//  - Pistas flexibles: agregar, eliminar y renombrar (4 a 16).
+//  - Automatizacion y barra del master en todos los modos.
+//  - Anfitrion VST3 real con listas de instrumentos y efectos.
+//  - Ayuda por vista, consejos al pasar el cursor y letra grande.
+// Cambiar de vista nunca pierde el proyecto: todo vive en un solo lugar.
 namespace
 {
 enum class Modo { principiante, ableton, fl };
+enum class Subvista { cuadricula, arreglo, patrones, piano, mezclador };
 
-const std::array<const char*, 4> nombresPista { "Bateria", "Bajo", "Acordes", "Melodia" };
-const std::array<juce::uint32, 4> coloresPista { 0xff12b5a5, 0xff0e7c86, 0xfff2a541, 0xffff5d8f };
+const std::array<juce::uint32, 16> paletaPistas {
+    0xff12b5a5, 0xff0e7c86, 0xfff2a541, 0xffff5d8f,
+    0xff7bc96f, 0xff22c3d6, 0xffff9e57, 0xff9b7bff,
+    0xff00b4d8, 0xffef476f, 0xff06d6a0, 0xffffd166,
+    0xff118ab2, 0xffc77dff, 0xff80ed99, 0xffff8a75
+};
+const std::array<const char*, 16> nombresDefecto {
+    "Bateria", "Bajo", "Acordes", "Melodia", "Voces", "Guitarra",
+    "Piano", "Cuerdas", "Sintetizador", "Percusion", "Coros", "FX",
+    "Arpegio", "Pad", "Lead", "Extra"
+};
+
+struct Pista
+{
+    juce::String nombre;
+    juce::Colour color;
+    std::array<bool, 6> clips {};
+    std::array<bool, 16> patron {};
+    bool silencio = false;
+    bool solo = false;
+    float volumen = 0.8f;
+};
 
 const jzare::Tema& temaPorIndice (int i)
 {
@@ -49,7 +71,9 @@ class MainComponent final : public juce::Component,
 public:
     MainComponent()
     {
-        setSize (1360, 840);
+        for (int i = 0; i < 4; ++i)
+            pistas.push_back (crearPista (i));
+        setSize (1400, 880);
         crearControles();
         aplicarTema();
         dispositivos.initialiseWithDefaultDevices (0, 2);
@@ -69,27 +93,14 @@ public:
     {
         const auto& tema = temaActual();
         g.fillAll (tema.fondo);
-
         pintarBarraSuperior (g, tema);
         pintarAreaPrincipal (g, tema);
         if (panelPluginsVisible)
-        {
-            g.setColour (tema.panel);
-            auto panel = areaPrincipal.reduced (24, 18);
-            g.fillRoundedRectangle (panel.toFloat(), 14.0f);
-            g.setColour (tema.acento);
-            g.drawRoundedRectangle (panel.toFloat(), 14.0f, 2.0f);
-            g.setColour (tema.texto);
-            g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-            g.drawText ("Plugins VST3 - instalar y cargar",
-                        panel.withHeight (34).translated (14, 4),
-                        juce::Justification::centredLeft, false);
-        }
+            pintarPanelPlugins (g, tema);
         pintarAutomatizacion (g, tema);
         pintarMaster (g, tema);
-
         g.setColour (tema.textoSuave);
-        g.setFont (juce::FontOptions (13.0f));
+        g.setFont (juce::FontOptions (13.0f * escalaLetra));
         g.drawText (mensaje, areaEstado, juce::Justification::centredLeft, false);
     }
 
@@ -98,51 +109,101 @@ public:
         auto area = getLocalBounds();
         areaEstado = area.removeFromBottom (24).reduced (12, 0);
         areaMaster = area.removeFromRight (modo == Modo::principiante ? 150 : 116);
-        areaSuperior = area.removeFromTop (118);
-        areaAutomatizacion = area.removeFromBottom (110).reduced (10, 4);
+        areaSuperior = area.removeFromTop (156);
+        areaAutomatizacion = area.removeFromBottom (104).reduced (10, 4);
         areaPrincipal = area.reduced (10, 4);
 
-        // Controles de la barra superior.
         auto sup = areaSuperior.reduced (10, 6);
         auto filaMenu = sup.removeFromTop (30);
         titulo.setBounds (filaMenu.removeFromLeft (110));
         for (auto* b : botonesMenu)
-            b->setBounds (filaMenu.removeFromLeft (86).reduced (2, 2));
-        selectorTema.setBounds (filaMenu.removeFromRight (190).reduced (2, 2));
+            b->setBounds (filaMenu.removeFromLeft (84).reduced (2, 2));
+        selectorTema.setBounds (filaMenu.removeFromRight (210).reduced (2, 2));
+        botonAyuda.setBounds (filaMenu.removeFromRight (52).reduced (2, 2));
+        botonLetra.setBounds (filaMenu.removeFromRight (92).reduced (2, 2));
 
         auto filaModos = sup.removeFromTop (38);
         for (auto* b : botonesModo)
-            b->setBounds (filaModos.removeFromLeft (190).reduced (3, 3));
-        botonVerticalHorizontal.setBounds (filaModos.removeFromLeft (210).reduced (3, 3));
-        for (auto* b : botonesFL)
-            b->setBounds (filaModos.removeFromLeft (140).reduced (3, 3));
+            b->setBounds (filaModos.removeFromLeft (200).reduced (3, 3));
+        botonVerticalHorizontal.setBounds (filaModos.removeFromLeft (220).reduced (3, 3));
+        botonAgregarPista.setBounds (filaModos.removeFromRight (130).reduced (3, 3));
+        botonEliminarPista.setBounds (filaModos.removeFromRight (130).reduced (3, 3));
+        botonRenombrarPista.setBounds (filaModos.removeFromRight (150).reduced (3, 3));
+
+        auto filaSubvistas = sup.removeFromTop (36);
+        for (auto* b : botonesSubvista)
+            b->setBounds (filaSubvistas.removeFromLeft (150).reduced (3, 3));
 
         auto filaTransporte = sup;
-        botonPlay.setBounds (filaTransporte.removeFromLeft (110).reduced (3, 3));
-        botonGrabar.setBounds (filaTransporte.removeFromLeft (110).reduced (3, 3));
+        botonPlay.setBounds (filaTransporte.removeFromLeft (130).reduced (3, 3));
+        botonGrabarAudio.setBounds (filaTransporte.removeFromLeft (150).reduced (3, 3));
+        botonGrabarMidi.setBounds (filaTransporte.removeFromLeft (140).reduced (3, 3));
         botonMetronomo.setBounds (filaTransporte.removeFromLeft (130).reduced (3, 3));
         etiquetaTempo.setBounds (filaTransporte.removeFromLeft (90));
-        sliderTempo.setBounds (filaTransporte.removeFromLeft (220).reduced (3, 6));
-        etiquetaPosicion.setBounds (filaTransporte.removeFromLeft (130));
-        botonPlugins.setBounds (filaTransporte.removeFromLeft (150).reduced (3, 3));
+        sliderTempo.setBounds (filaTransporte.removeFromLeft (200).reduced (3, 6));
+        etiquetaPosicion.setBounds (filaTransporte.removeFromLeft (80));
+        botonPlugins.setBounds (filaTransporte.removeFromLeft (230).reduced (3, 3));
+
+        auto m = areaMaster.reduced (10, 8);
+        etiquetaMaster.setBounds (m.removeFromTop (26));
+        sliderMaster.setBounds (m.removeFromBottom (m.getHeight() / 2).reduced (18, 4));
+
+        // Botones M / Solo / Efectos de cada tarjeta (principiante).
+        const bool verTarjetas = modo == Modo::principiante
+                              && subvista == Subvista::cuadricula
+                              && ! panelPluginsVisible;
+        auto areaTarjetas = areaPrincipal.reduced (16, 12);
+        areaTarjetas.removeFromTop (26);
+        const int alto = juce::jmax (1, areaTarjetas.getHeight()
+                                        / juce::jmax (1, (int) pistas.size()));
+        for (size_t i = 0; i < botonesPista.size(); ++i)
+        {
+            const bool visible = verTarjetas && i < pistas.size();
+            auto& trio = botonesPista[i];
+            trio[0]->setVisible (visible);
+            trio[1]->setVisible (visible);
+            trio[2]->setVisible (visible);
+            if (visible)
+            {
+                auto tarjeta = areaTarjetas.withY (areaTarjetas.getY()
+                                                   + (int) i * alto)
+                                           .withHeight (alto).reduced (4, 6);
+                auto zona = tarjeta.removeFromRight (300).reduced (6, 10);
+                trio[0]->setBounds (zona.removeFromLeft (96).reduced (3, 3));
+                trio[1]->setBounds (zona.removeFromLeft (96).reduced (3, 3));
+                trio[2]->setBounds (zona.removeFromLeft (108).reduced (3, 3));
+            }
+        }
+
+        // Acciones del clip seleccionado (Sesion / Cuadricula).
+        const bool verClip = subvista == Subvista::cuadricula
+                          && modo != Modo::principiante
+                          && clipSeleccionado.x >= 0 && ! panelPluginsVisible;
+        botonClipPlay.setVisible (verClip);
+        botonClipStop.setVisible (verClip);
+        botonClipEditar.setVisible (verClip);
+        if (verClip)
+        {
+            auto zona = areaPrincipal.reduced (16, 8).removeFromTop (36)
+                                     .removeFromRight (430);
+            botonClipPlay.setBounds (zona.removeFromLeft (140).reduced (3, 3));
+            botonClipStop.setBounds (zona.removeFromLeft (130).reduced (3, 3));
+            botonClipEditar.setBounds (zona.removeFromLeft (150).reduced (3, 3));
+        }
 
         if (panelPluginsVisible)
         {
             auto panel = areaPrincipal.reduced (24, 18);
-            panel.removeFromTop (34);
-            botonEscanear.setBounds (panel.removeFromTop (44).removeFromLeft (260).reduced (3, 3));
-            botonCarpeta.setBounds (panel.removeFromTop (44).removeFromLeft (260).reduced (3, 3));
-            selectorPlugin.setBounds (panel.removeFromTop (44).removeFromLeft (520).reduced (3, 3));
+            panel.removeFromTop (40);
+            botonEscanear.setBounds (panel.removeFromTop (44).removeFromLeft (280).reduced (3, 3));
+            botonCarpeta.setBounds (panel.removeFromTop (44).removeFromLeft (280).reduced (3, 3));
+            selectorInstrumentos.setBounds (panel.removeFromTop (44).removeFromLeft (560).reduced (3, 3));
+            selectorEfectos.setBounds (panel.removeFromTop (44).removeFromLeft (560).reduced (3, 3));
             auto fila = panel.removeFromTop (48);
             botonCargarPlugin.setBounds (fila.removeFromLeft (200).reduced (3, 3));
             botonQuitarPlugin.setBounds (fila.removeFromLeft (200).reduced (3, 3));
-            etiquetaPlugin.setBounds (panel.removeFromTop (60).reduced (4, 4));
+            etiquetaPlugin.setBounds (panel.removeFromTop (64).reduced (4, 4));
         }
-
-        // Barra del master.
-        auto m = areaMaster.reduced (10, 8);
-        etiquetaMaster.setBounds (m.removeFromTop (26));
-        sliderMaster.setBounds (m.removeFromBottom (m.getHeight() / 2).reduced (18, 4));
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -160,32 +221,40 @@ public:
             repaint();
             return;
         }
-        if (! areaPrincipal.contains (p))
+        if (! areaPrincipal.contains (p) || panelPluginsVisible)
             return;
 
-        if (modo == Modo::principiante)
+        if (modo == Modo::principiante && subvista == Subvista::cuadricula)
         {
-            const int pista = pistaEnPrincipiante (p);
+            const int pista = pistaEnTarjetas (p);
             if (pista >= 0)
+                pistaSeleccionada = pista;
+        }
+        else if (subvista == Subvista::cuadricula)
+        {
+            const auto celda = celdaCuadricula (p);
+            if (celda.x >= 0)
             {
-                silencios[(size_t) pista] = ! silencios[(size_t) pista];
-                mensaje = juce::String (nombresPista[(size_t) pista])
-                        + (silencios[(size_t) pista] ? " en silencio" : " sonando");
+                clipSeleccionado = celda;
+                pistaSeleccionada = celda.y;
+                pistas[(size_t) celda.y].clips[(size_t) celda.x] =
+                    ! pistas[(size_t) celda.y].clips[(size_t) celda.x];
+                resized();
             }
         }
-        else if (modo == Modo::ableton && abletonVertical)
-        {
-            const auto celda = celdaSemilla (p);
-            if (celda.x >= 0)
-                clips[(size_t) celda.y][(size_t) celda.x] =
-                    ! clips[(size_t) celda.y][(size_t) celda.x];
-        }
-        else if (modo == Modo::fl && vistaFL == 0)
+        else if (subvista == Subvista::patrones)
         {
             const auto celda = celdaPatron (p);
             if (celda.x >= 0)
-                patron[(size_t) celda.y][(size_t) celda.x] =
-                    ! patron[(size_t) celda.y][(size_t) celda.x];
+            {
+                pistaSeleccionada = celda.y;
+                pistas[(size_t) celda.y].patron[(size_t) celda.x] =
+                    ! pistas[(size_t) celda.y].patron[(size_t) celda.x];
+            }
+        }
+        else if (subvista == Subvista::mezclador)
+        {
+            ajustarVolumenMezclador (p);
         }
         repaint();
     }
@@ -195,6 +264,13 @@ public:
         if (arrastrandoPunto >= 0)
         {
             moverPunto (e.getPosition());
+            repaint();
+        }
+        else if (subvista == Subvista::mezclador
+                 && areaPrincipal.contains (e.getPosition())
+                 && ! panelPluginsVisible)
+        {
+            ajustarVolumenMezclador (e.getPosition());
             repaint();
         }
     }
@@ -209,6 +285,30 @@ private:
     {
         return muestreoActual.load() * 60.0 / tempo.load() / 4.0;
     }
+    float fuente (float base) const { return base * escalaLetra; }
+
+    Pista crearPista (int indice) const
+    {
+        Pista pista;
+        pista.nombre = nombresDefecto[(size_t) (indice % 16)];
+        pista.color = juce::Colour (paletaPistas[(size_t) (indice % 16)]);
+        for (int c = 0; c < 6; ++c)
+            pista.clips[(size_t) c] = (indice + c) % 3 == 0;
+        for (int s = 0; s < 16; ++s)
+            pista.patron[(size_t) s] = s % (4 - juce::jmin (indice, 3)) == 0;
+        return pista;
+    }
+
+    void cambiarModo (Modo nuevo)
+    {
+        modo = nuevo;
+        subvista = nuevo == Modo::fl ? Subvista::patrones : Subvista::cuadricula;
+        botonesSubvista[(int) subvista]->setToggleState (true, juce::dontSendNotification);
+        mensaje = "Cambiando diseno... tu proyecto esta intacto";
+        actualizarVisibilidad();
+        resized();
+        repaint();
+    }
 
     void crearControles()
     {
@@ -221,17 +321,19 @@ private:
         for (auto* nombre : menus)
         {
             auto* b = new juce::TextButton (nombre);
+            b->setTooltip (juce::String ("Menu ") + nombre);
             b->onClick = [this, nombre] { mensaje = nombre; repaint(); };
             addAndMakeVisible (b);
             botonesMenu.add (b);
         }
 
-        const char* temas[] = { "Blanco turquesa VST3", "Bosque", "Oceano",
-                                "Atardecer", "Neon", "Dorado", "Minimalista",
-                                "Estudio realista" };
+        const char* temas[] = { "Tema: Turquesa", "Tema: Bosque", "Tema: Oceano",
+                                "Tema: Atardecer", "Tema: Neon", "Tema: Dorado",
+                                "Tema: Minimalista", "Tema: Estudio realista" };
         for (int i = 0; i < 8; ++i)
             selectorTema.addItem (temas[i], i + 1);
         selectorTema.setSelectedId (1, juce::dontSendNotification);
+        selectorTema.setTooltip ("Elige el aspecto visual de tu DAW");
         selectorTema.onChange = [this]
         {
             indiceTema = selectorTema.getSelectedId() - 1;
@@ -240,47 +342,110 @@ private:
         };
         addAndMakeVisible (selectorTema);
 
-        const char* modos[] = { "Principiante", "Avanzado Ableton", "Avanzado FL" };
+        botonAyuda.setButtonText ("?");
+        botonAyuda.setTooltip ("Ayuda: como funciona esta vista");
+        botonAyuda.onClick = [this] { mostrarAyuda(); };
+        addAndMakeVisible (botonAyuda);
+
+        botonLetra.setButtonText ("Letra +");
+        botonLetra.setTooltip ("Aumentar el tamano de letra");
+        botonLetra.setClickingTogglesState (true);
+        botonLetra.onClick = [this]
+        {
+            escalaLetra = botonLetra.getToggleState() ? 1.3f : 1.0f;
+            repaint();
+        };
+        addAndMakeVisible (botonLetra);
+
+        const char* modos[] = { "Principiante", "Avanzado: Sesion", "Avanzado: Patrones" };
         for (int i = 0; i < 3; ++i)
         {
             auto* b = new juce::TextButton (modos[i]);
             b->setClickingTogglesState (true);
             b->setRadioGroupId (1001);
-            b->onClick = [this, i]
-            {
-                modo = (Modo) i;
-                actualizarVisibilidad();
-                resized();
-                repaint();
-            };
+            b->setTooltip ("Cambiar de diseno sin perder tu proyecto");
+            b->onClick = [this, i] { cambiarModo ((Modo) i); };
             addAndMakeVisible (b);
             botonesModo.add (b);
         }
         botonesModo[0]->setToggleState (true, juce::dontSendNotification);
 
         botonVerticalHorizontal.setButtonText ("Vertical / Horizontal");
+        botonVerticalHorizontal.setTooltip ("Ableton: clips en columnas o arreglo a lo largo");
         botonVerticalHorizontal.onClick = [this]
         {
-            abletonVertical = ! abletonVertical;
-            mensaje = abletonVertical ? "Ableton vertical: Semilla (clips)"
-                                      : "Ableton horizontal: Rio (arreglo)";
+            subvista = subvista == Subvista::cuadricula ? Subvista::arreglo
+                                                        : Subvista::cuadricula;
+            botonesSubvista[(int) subvista]->setToggleState (true, juce::dontSendNotification);
+            mensaje = subvista == Subvista::cuadricula
+                          ? "Vertical: Clip en vivo (Semilla)"
+                          : "Horizontal: Arreglo (Rio)";
+            resized();
             repaint();
         };
         addAndMakeVisible (botonVerticalHorizontal);
 
-        const char* vistasFL[] = { "Channel rack", "Playlist", "Piano roll" };
-        for (int i = 0; i < 3; ++i)
+        botonAgregarPista.setButtonText ("+ Agregar pista");
+        botonAgregarPista.setTooltip ("Agregar una pista (hasta 16)");
+        botonAgregarPista.onClick = [this]
         {
-            auto* b = new juce::TextButton (vistasFL[i]);
+            if (pistas.size() < 16)
+            {
+                pistas.push_back (crearPista ((int) pistas.size()));
+                mensaje = juce::String ((int) pistas.size()) + " pistas";
+            }
+            else
+                mensaje = "Maximo 16 pistas en esta etapa";
+            resized();
+            repaint();
+        };
+        addAndMakeVisible (botonAgregarPista);
+
+        botonEliminarPista.setButtonText ("- Eliminar pista");
+        botonEliminarPista.setTooltip ("Eliminar la pista seleccionada (minimo 4)");
+        botonEliminarPista.onClick = [this]
+        {
+            if (pistas.size() > 4
+                && juce::isPositiveAndBelow (pistaSeleccionada, (int) pistas.size()))
+            {
+                pistas.erase (pistas.begin() + pistaSeleccionada);
+                pistaSeleccionada = juce::jmax (0, pistaSeleccionada - 1);
+                clipSeleccionado = { -1, -1 };
+                mensaje = juce::String ((int) pistas.size()) + " pistas";
+            }
+            else
+                mensaje = "Minimo 4 pistas";
+            resized();
+            repaint();
+        };
+        addAndMakeVisible (botonEliminarPista);
+
+        botonRenombrarPista.setButtonText ("Renombrar pista");
+        botonRenombrarPista.setTooltip ("Cambiar el nombre de la pista seleccionada");
+        botonRenombrarPista.onClick = [this] { renombrarPista(); };
+        addAndMakeVisible (botonRenombrarPista);
+
+        const char* subvistas[] = { "Cuadricula", "Arreglo", "Patrones",
+                                    "Piano Roll", "Mezclador" };
+        for (int i = 0; i < 5; ++i)
+        {
+            auto* b = new juce::TextButton (subvistas[i]);
             b->setClickingTogglesState (true);
             b->setRadioGroupId (1002);
-            b->onClick = [this, i] { vistaFL = i; repaint(); };
+            b->setTooltip ("Disponible en los tres modos");
+            b->onClick = [this, i]
+            {
+                subvista = (Subvista) i;
+                resized();
+                repaint();
+            };
             addAndMakeVisible (b);
-            botonesFL.add (b);
+            botonesSubvista.add (b);
         }
-        botonesFL[0]->setToggleState (true, juce::dontSendNotification);
+        botonesSubvista[0]->setToggleState (true, juce::dontSendNotification);
 
         botonPlay.setButtonText ("Reproducir");
+        botonPlay.setTooltip ("Reproducir o detener el proyecto");
         botonPlay.onClick = [this]
         {
             tocando = ! tocando;
@@ -291,18 +456,32 @@ private:
         };
         addAndMakeVisible (botonPlay);
 
-        botonGrabar.setButtonText ("Grabar idea");
-        botonGrabar.setClickingTogglesState (true);
-        botonGrabar.onClick = [this]
+        botonGrabarAudio.setButtonText ("Grabar Audio");
+        botonGrabarAudio.setTooltip ("Grabar voz o instrumento con el microfono");
+        botonGrabarAudio.setClickingTogglesState (true);
+        botonGrabarAudio.onClick = [this]
         {
-            grabando = botonGrabar.getToggleState();
-            mensaje = grabando ? "Grabando idea con cuenta de entrada..."
-                               : "Idea guardada en el proyecto";
+            grabando = botonGrabarAudio.getToggleState();
+            mensaje = grabando ? "Grabando audio con cuenta de entrada..."
+                               : "Audio guardado en el proyecto";
             repaint();
         };
-        addAndMakeVisible (botonGrabar);
+        addAndMakeVisible (botonGrabarAudio);
+
+        botonGrabarMidi.setButtonText ("Grabar MIDI");
+        botonGrabarMidi.setTooltip ("Grabar notas de un teclado MIDI");
+        botonGrabarMidi.setClickingTogglesState (true);
+        botonGrabarMidi.onClick = [this]
+        {
+            grabando = botonGrabarMidi.getToggleState();
+            mensaje = grabando ? "Grabando MIDI, toca tu teclado..."
+                               : "Notas MIDI guardadas en el proyecto";
+            repaint();
+        };
+        addAndMakeVisible (botonGrabarMidi);
 
         botonMetronomo.setButtonText ("Metronomo");
+        botonMetronomo.setTooltip ("Clic de guia al tempo");
         botonMetronomo.setClickingTogglesState (true);
         botonMetronomo.setToggleState (true, juce::dontSendNotification);
         botonMetronomo.onClick = [this] { metronomo = botonMetronomo.getToggleState(); };
@@ -316,6 +495,7 @@ private:
         sliderTempo.setRange (40.0, 240.0, 1.0);
         sliderTempo.setValue (120.0, juce::dontSendNotification);
         sliderTempo.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        sliderTempo.setTooltip ("Tempo del proyecto");
         sliderTempo.onValueChange = [this]
         {
             tempo = (float) sliderTempo.getValue();
@@ -329,22 +509,8 @@ private:
         etiquetaPosicion.setJustificationType (juce::Justification::centred);
         addAndMakeVisible (etiquetaPosicion);
 
-        etiquetaMaster.setText ("MASTER", juce::dontSendNotification);
-        etiquetaMaster.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-        etiquetaMaster.setJustificationType (juce::Justification::centred);
-        addAndMakeVisible (etiquetaMaster);
-
-        sliderMaster.setSliderStyle (juce::Slider::LinearVertical);
-        sliderMaster.setRange (0.0, 1.0, 0.01);
-        sliderMaster.setValue (0.85, juce::dontSendNotification);
-        sliderMaster.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        sliderMaster.onValueChange = [this]
-        {
-            gananciaMaster = (float) sliderMaster.getValue();
-        };
-        addAndMakeVisible (sliderMaster);
-
-        botonPlugins.setButtonText ("Plugins VST3");
+        botonPlugins.setButtonText ("Instrumentos / Efectos VST3");
+        botonPlugins.setTooltip ("Instalar y cargar plugins VST3");
         botonPlugins.setClickingTogglesState (true);
         botonPlugins.onClick = [this]
         {
@@ -355,16 +521,160 @@ private:
         };
         addAndMakeVisible (botonPlugins);
 
+        etiquetaMaster.setText ("MASTER", juce::dontSendNotification);
+        etiquetaMaster.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+        etiquetaMaster.setJustificationType (juce::Justification::centred);
+        addAndMakeVisible (etiquetaMaster);
+
+        sliderMaster.setSliderStyle (juce::Slider::LinearVertical);
+        sliderMaster.setRange (0.0, 1.0, 0.01);
+        sliderMaster.setValue (0.85, juce::dontSendNotification);
+        sliderMaster.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        sliderMaster.setTooltip ("Volumen general (master)");
+        sliderMaster.onValueChange = [this]
+        {
+            gananciaMaster = (float) sliderMaster.getValue();
+        };
+        addAndMakeVisible (sliderMaster);
+
+        // Botones por pista: Silenciar / Solo / Efectos.
+        for (int i = 0; i < 16; ++i)
+        {
+            std::array<juce::TextButton*, 3> trio {};
+            const char* textos[] = { "Silenciar", "Solo", "Efectos" };
+            for (int k = 0; k < 3; ++k)
+            {
+                auto* b = new juce::TextButton (textos[k]);
+                b->setTooltip (textos[k]);
+                b->onClick = [this, i, k]
+                {
+                    if (! juce::isPositiveAndBelow (i, (int) pistas.size()))
+                        return;
+                    pistaSeleccionada = i;
+                    if (k == 0)
+                        pistas[(size_t) i].silencio = ! pistas[(size_t) i].silencio;
+                    else if (k == 1)
+                        pistas[(size_t) i].solo = ! pistas[(size_t) i].solo;
+                    else
+                    {
+                        panelPluginsVisible = true;
+                        botonPlugins.setToggleState (true, juce::dontSendNotification);
+                        actualizarVisibilidad();
+                        resized();
+                    }
+                    repaint();
+                };
+                addAndMakeVisible (b);
+                duenosBotonesPista.add (b);
+                trio[(size_t) k] = b;
+            }
+            botonesPista.push_back (trio);
+        }
+
+        botonClipPlay.setButtonText ("Reproducir clip");
+        botonClipPlay.onClick = [this]
+        {
+            if (clipSeleccionado.x >= 0)
+            {
+                pistas[(size_t) clipSeleccionado.y].clips[(size_t) clipSeleccionado.x] = true;
+                if (! tocando)
+                    botonPlay.triggerClick();
+            }
+            repaint();
+        };
+        addAndMakeVisible (botonClipPlay);
+
+        botonClipStop.setButtonText ("Detener clip");
+        botonClipStop.onClick = [this]
+        {
+            if (clipSeleccionado.x >= 0)
+                pistas[(size_t) clipSeleccionado.y].clips[(size_t) clipSeleccionado.x] = false;
+            repaint();
+        };
+        addAndMakeVisible (botonClipStop);
+
+        botonClipEditar.setButtonText ("Editar en Piano Roll");
+        botonClipEditar.onClick = [this]
+        {
+            subvista = Subvista::piano;
+            botonesSubvista[(int) subvista]->setToggleState (true, juce::dontSendNotification);
+            resized();
+            repaint();
+        };
+        addAndMakeVisible (botonClipEditar);
+
+        crearControlesPlugins();
+        actualizarVisibilidad();
+    }
+
+    void mostrarAyuda()
+    {
+        juce::String texto;
+        if (modo == Modo::principiante)
+            texto = "Modo principiante: cada tarjeta es una pista. "
+                    "Usa Silenciar, Solo y Efectos en cada una. "
+                    "Grabar Audio y Grabar MIDI capturan tu idea con cuenta "
+                    "de entrada. Abajo esta la automatizacion y a la derecha "
+                    "la barra del master.";
+        else if (modo == Modo::ableton)
+            texto = "Avanzado Sesion (Ableton): la Cuadricula es Clip en vivo "
+                    "(Semilla), clips en columnas que lanzas en vivo. Con "
+                    "Vertical / Horizontal pasas al Arreglo (Rio) a lo largo. "
+                    "Al elegir un clip aparecen Reproducir, Detener y Editar.";
+        else
+            texto = "Avanzado Patrones (FL): el Channel rack enciende pasos, "
+                    "la Playlist ordena bloques y el Piano Roll edita notas. "
+                    "Todas las vistas estan disponibles en los tres modos.";
+        texto += "\n\nCambiar de vista no pierde nada: clips, volumenes, "
+                 "efectos y automatizacion se quedan.";
+        juce::AlertWindow::showMessageBoxAsync (
+            juce::MessageBoxIconType::InfoIcon, "Ayuda de Jzare DAW", texto,
+            "Entendido", this);
+    }
+
+    void renombrarPista()
+    {
+        if (! juce::isPositiveAndBelow (pistaSeleccionada, (int) pistas.size()))
+            return;
+        auto* ventana = new juce::AlertWindow ("Renombrar pista",
+                                               "Nuevo nombre de la pista:",
+                                               juce::MessageBoxIconType::NoIcon, this);
+        ventana->addTextEditor ("nombre", pistas[(size_t) pistaSeleccionada].nombre);
+        ventana->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        ventana->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        ventana->enterModalState (true,
+            juce::ModalCallbackFunction::create ([this, ventana] (int resultado)
+            {
+                if (resultado == 1)
+                {
+                    const auto nuevo = ventana->getTextEditorContents ("nombre").trim();
+                    if (nuevo.isNotEmpty()
+                        && juce::isPositiveAndBelow (pistaSeleccionada, (int) pistas.size()))
+                    {
+                        pistas[(size_t) pistaSeleccionada].nombre = nuevo;
+                        mensaje = "Pista renombrada: " + nuevo;
+                    }
+                }
+                delete ventana;
+                repaint();
+            }), false);
+    }
+
+    //==================================================================
+    // Anfitrion VST3 real: instrumentos y efectos en listas separadas.
+    void crearControlesPlugins()
+    {
         botonEscanear.setButtonText ("Escanear plugins VST3");
+        botonEscanear.setTooltip ("Buscar plugins instalados en tu PC");
         botonEscanear.onClick = [this] { escanearPlugins ({}); };
         addAndMakeVisible (botonEscanear);
 
         botonCarpeta.setButtonText ("Agregar carpeta...");
+        botonCarpeta.setTooltip ("Escanear otra carpeta de plugins");
         botonCarpeta.onClick = [this]
         {
             selectorCarpeta = std::make_unique<juce::FileChooser> (
-                "Carpeta de plugins VST3", juce::File(),
-                "*", true);
+                "Carpeta de plugins VST3", juce::File(), "*", true);
             selectorCarpeta->launchAsync (
                 juce::FileBrowserComponent::openMode
                     | juce::FileBrowserComponent::canSelectDirectories,
@@ -377,8 +687,13 @@ private:
         };
         addAndMakeVisible (botonCarpeta);
 
-        selectorPlugin.setTextWhenNothingSelected ("Sin plugins escaneados todavia");
-        addAndMakeVisible (selectorPlugin);
+        selectorInstrumentos.setTextWhenNothingSelected ("Instrumentos VST3: escanea primero");
+        selectorInstrumentos.onChange = [this] { fuentePlugin = 0; };
+        addAndMakeVisible (selectorInstrumentos);
+
+        selectorEfectos.setTextWhenNothingSelected ("Efectos VST3: escanea primero");
+        selectorEfectos.onChange = [this] { fuentePlugin = 1; };
+        addAndMakeVisible (selectorEfectos);
 
         botonCargarPlugin.setButtonText ("Cargar plugin");
         botonCargarPlugin.onClick = [this] { cargarPluginSeleccionado(); };
@@ -389,18 +704,14 @@ private:
         addAndMakeVisible (botonQuitarPlugin);
 
         etiquetaPlugin.setText ("Instala plugins VST3 en tu PC y escanealos aqui. "
-                                "Jzare Pack y Jzare VST Granular incluidos en la descarga.",
+                                "Jzare Pack y Jzare VST Granular estan en Descargas.",
                                 juce::dontSendNotification);
         etiquetaPlugin.setFont (juce::FontOptions (14.0f));
         addAndMakeVisible (etiquetaPlugin);
 
         gestorFormatos.addDefaultFormats();
-        actualizarVisibilidad();
     }
 
-    //==================================================================
-    // Anfitrion VST3 real: escaneo con proteccion anti-cuelgues,
-    // carga, ventana del plugin y audio procesado por el plugin.
     void escanearPlugins (juce::FileSearchPath rutasExtra)
     {
         juce::AudioPluginFormat* formatoVST3 = nullptr;
@@ -423,19 +734,33 @@ private:
         juce::PluginDirectoryScanner escaner (listaPlugins, *formatoVST3,
                                               rutas, true, pedal);
         juce::String nombre;
-        int encontrados = 0;
-        while (escaner.scanNextFile (true, nombre))
-            ++encontrados;
-        selectorPlugin.clear (juce::dontSendNotification);
+        while (escaner.scanNextFile (true, nombre)) {}
+        selectorInstrumentos.clear (juce::dontSendNotification);
+        selectorEfectos.clear (juce::dontSendNotification);
         const auto tipos = listaPlugins.getTypes();
+        int instrumentos = 0, efectos = 0;
         for (int i = 0; i < tipos.size(); ++i)
-            selectorPlugin.addItem (tipos[i].name + "  (" + tipos[i].manufacturerName + ")",
-                                    i + 1);
-        if (! tipos.isEmpty())
-            selectorPlugin.setSelectedId (1, juce::dontSendNotification);
+        {
+            const auto etiqueta = tipos[i].name + "  (" + tipos[i].manufacturerName + ")";
+            if (tipos[i].isInstrument)
+            {
+                selectorInstrumentos.addItem (etiqueta, i + 1);
+                ++instrumentos;
+            }
+            else
+            {
+                selectorEfectos.addItem (etiqueta, i + 1);
+                ++efectos;
+            }
+        }
+        if (instrumentos > 0)
+            selectorInstrumentos.setSelectedItemIndex (0, juce::dontSendNotification);
+        if (efectos > 0)
+            selectorEfectos.setSelectedItemIndex (0, juce::dontSendNotification);
         etiquetaPlugin.setText (
-            juce::String (tipos.size()) + " plugins VST3 encontrados. "
-            "Elige uno y pulsa Cargar plugin.",
+            juce::String (instrumentos) + " instrumentos y "
+                + juce::String (efectos) + " efectos VST3 encontrados. "
+                "Elige uno y pulsa Cargar plugin.",
             juce::dontSendNotification);
         mensaje = "Escaneo de plugins terminado";
         repaint();
@@ -443,7 +768,8 @@ private:
 
     void cargarPluginSeleccionado()
     {
-        const int indice = selectorPlugin.getSelectedId() - 1;
+        const int indice = (fuentePlugin == 0 ? selectorInstrumentos.getSelectedId()
+                                              : selectorEfectos.getSelectedId()) - 1;
         const auto tipos = listaPlugins.getTypes();
         if (! juce::isPositiveAndBelow (indice, tipos.size()))
         {
@@ -496,8 +822,7 @@ private:
         {
             pluginCargado->releaseResources();
             pluginCargado.reset();
-            etiquetaPlugin.setText ("Plugin retirado.",
-                                    juce::dontSendNotification);
+            etiquetaPlugin.setText ("Plugin retirado.", juce::dontSendNotification);
         }
     }
 
@@ -515,12 +840,10 @@ private:
 
     void actualizarVisibilidad()
     {
-        botonVerticalHorizontal.setVisible (modo == Modo::ableton);
-        for (auto* b : botonesFL)
-            b->setVisible (modo == Modo::fl);
         botonEscanear.setVisible (panelPluginsVisible);
         botonCarpeta.setVisible (panelPluginsVisible);
-        selectorPlugin.setVisible (panelPluginsVisible);
+        selectorInstrumentos.setVisible (panelPluginsVisible);
+        selectorEfectos.setVisible (panelPluginsVisible);
         botonCargarPlugin.setVisible (panelPluginsVisible);
         botonQuitarPlugin.setVisible (panelPluginsVisible);
         etiquetaPlugin.setVisible (panelPluginsVisible);
@@ -533,6 +856,7 @@ private:
         etiquetaTempo.setColour (juce::Label::textColourId, tema.texto);
         etiquetaPosicion.setColour (juce::Label::textColourId, tema.texto);
         etiquetaMaster.setColour (juce::Label::textColourId, tema.texto);
+        etiquetaPlugin.setColour (juce::Label::textColourId, tema.texto);
         auto pintarBoton = [&tema] (juce::TextButton* b)
         {
             b->setColour (juce::TextButton::buttonColourId, tema.panel);
@@ -542,17 +866,27 @@ private:
         };
         for (auto* b : botonesMenu) pintarBoton (b);
         for (auto* b : botonesModo) pintarBoton (b);
-        for (auto* b : botonesFL) pintarBoton (b);
+        for (auto* b : botonesSubvista) pintarBoton (b);
+        for (auto& trio : botonesPista)
+            for (auto* b : trio) pintarBoton (b);
         pintarBoton (&botonVerticalHorizontal);
+        pintarBoton (&botonAgregarPista);
+        pintarBoton (&botonEliminarPista);
+        pintarBoton (&botonRenombrarPista);
         pintarBoton (&botonPlay);
-        pintarBoton (&botonGrabar);
+        pintarBoton (&botonGrabarAudio);
+        pintarBoton (&botonGrabarMidi);
         pintarBoton (&botonMetronomo);
         pintarBoton (&botonPlugins);
+        pintarBoton (&botonAyuda);
+        pintarBoton (&botonLetra);
+        pintarBoton (&botonClipPlay);
+        pintarBoton (&botonClipStop);
+        pintarBoton (&botonClipEditar);
         pintarBoton (&botonEscanear);
         pintarBoton (&botonCarpeta);
         pintarBoton (&botonCargarPlugin);
         pintarBoton (&botonQuitarPlugin);
-        etiquetaPlugin.setColour (juce::Label::textColourId, tema.texto);
         sliderTempo.setColour (juce::Slider::thumbColourId, tema.acento);
         sliderTempo.setColour (juce::Slider::trackColourId, tema.acento);
         sliderMaster.setColour (juce::Slider::thumbColourId, tema.acento);
@@ -582,212 +916,210 @@ private:
         g.drawRoundedRectangle (areaPrincipal.toFloat(), 12.0f, 1.6f);
         auto area = areaPrincipal.reduced (16, 12);
 
-        if (modo == Modo::principiante)
-            pintarPrincipiante (g, tema, area);
-        else if (modo == Modo::ableton)
-            abletonVertical ? pintarSemilla (g, tema, area)
-                            : pintarRio (g, tema, area);
-        else if (vistaFL == 0)
-            pintarChannelRack (g, tema, area);
-        else if (vistaFL == 1)
-            pintarPlaylist (g, tema, area);
-        else
+        if (modo == Modo::principiante && subvista == Subvista::cuadricula)
+            pintarTarjetas (g, tema, area);
+        else if (subvista == Subvista::cuadricula)
+            pintarCuadricula (g, tema, area);
+        else if (subvista == Subvista::arreglo)
+            pintarCarriles (g, tema, area, "Arreglo (Rio): bloques a lo largo");
+        else if (subvista == Subvista::patrones)
+            pintarPatrones (g, tema, area);
+        else if (subvista == Subvista::piano)
             pintarPianoRoll (g, tema, area);
+        else
+            pintarMezclador (g, tema, area);
     }
 
     void tituloVista (juce::Graphics& g, const jzare::Tema& tema,
                       juce::Rectangle<int>& area, const char* texto)
     {
         g.setColour (tema.textoSuave);
-        g.setFont (juce::FontOptions (15.0f));
+        g.setFont (juce::FontOptions (fuente (15.0f)));
         g.drawText (texto, area.removeFromTop (26),
                     juce::Justification::centredLeft, false);
     }
 
-    // Principiante estilo BandLab: tarjetas grandes por pista.
-    void pintarPrincipiante (juce::Graphics& g, const jzare::Tema& tema,
-                             juce::Rectangle<int> area)
+    bool pistaAudible (size_t i) const
+    {
+        const bool haySolo = std::any_of (pistas.begin(), pistas.end(),
+                                          [] (const Pista& p) { return p.solo; });
+        return ! pistas[i].silencio && (! haySolo || pistas[i].solo);
+    }
+
+    void pintarTarjetas (juce::Graphics& g, const jzare::Tema& tema,
+                         juce::Rectangle<int> area)
     {
         tituloVista (g, tema, area,
-                     "Modo principiante: toca una pista para silenciarla o activarla");
-        const int alto = area.getHeight() / 4;
-        for (int i = 0; i < 4; ++i)
+                     "Principiante: tarjetas grandes, Silenciar / Solo / Efectos por pista");
+        const int alto = area.getHeight() / juce::jmax (1, (int) pistas.size());
+        for (size_t i = 0; i < pistas.size(); ++i)
         {
-            auto tarjeta = area.removeFromTop (alto).reduced (4, 6);
-            const auto color = juce::Colour (coloresPista[(size_t) i]);
-            g.setColour (silencios[(size_t) i] ? tema.fondo : color.withAlpha (0.16f));
+            auto tarjeta = area.removeFromTop (alto).reduced (4, 5);
+            const auto& pista = pistas[i];
+            const bool audible = pistaAudible (i);
+            g.setColour (audible ? pista.color.withAlpha (0.16f) : tema.fondo);
             g.fillRoundedRectangle (tarjeta.toFloat(), 14.0f);
-            g.setColour (color);
-            g.drawRoundedRectangle (tarjeta.toFloat(), 14.0f, 2.0f);
-            g.fillEllipse ((float) tarjeta.getX() + 18.0f,
-                           (float) tarjeta.getCentreY() - 17.0f, 34.0f, 34.0f);
+            g.setColour (pista.color);
+            g.drawRoundedRectangle (tarjeta.toFloat(), 14.0f,
+                                    (int) i == pistaSeleccionada ? 3.0f : 2.0f);
+            g.fillEllipse ((float) tarjeta.getX() + 16.0f,
+                           (float) tarjeta.getCentreY() - 16.0f, 32.0f, 32.0f);
             g.setColour (juce::Colours::white);
-            g.setFont (juce::FontOptions (17.0f, juce::Font::bold));
-            g.drawText (silencios[(size_t) i] ? "M" : ">",
-                        tarjeta.withWidth (70), juce::Justification::centred, false);
+            g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
+            g.drawText (pista.silencio ? "M" : pista.solo ? "S" : ">",
+                        tarjeta.withWidth (64), juce::Justification::centred, false);
             g.setColour (tema.texto);
-            g.setFont (juce::FontOptions (23.0f, juce::Font::bold));
-            g.drawText (nombresPista[(size_t) i],
-                        tarjeta.withTrimmedLeft (76).withWidth (220),
+            g.setFont (juce::FontOptions (fuente (22.0f), juce::Font::bold));
+            g.drawText (pista.nombre,
+                        tarjeta.withTrimmedLeft (72).withWidth (210),
                         juce::Justification::centredLeft, false);
-            // Onda decorativa de la pista.
-            auto onda = tarjeta.withTrimmedLeft (310).reduced (10, 14);
-            g.setColour (color.withAlpha (silencios[(size_t) i] ? 0.25f : 0.85f));
-            const int barras = 56;
-            for (int b = 0; b < barras; ++b)
+            auto onda = tarjeta.withTrimmedLeft (300).withTrimmedRight (310)
+                               .reduced (8, 12);
+            if (onda.getWidth() > 40)
             {
-                const float x = onda.getX() + onda.getWidth() * (float) b / barras;
-                const float h = onda.getHeight()
-                    * (0.25f + 0.7f * std::abs (std::sin (b * 0.55f + i * 1.7f)));
-                g.fillRect (x, onda.getCentreY() - h / 2.0f, 4.0f, h);
-            }
-            if (tocando && ! silencios[(size_t) i])
-            {
-                const float x = onda.getX()
-                    + onda.getWidth() * (pasoActual() / 16.0f);
-                g.setColour (tema.texto);
-                g.fillRect (x, (float) onda.getY(), 2.5f, (float) onda.getHeight());
+                g.setColour (pista.color.withAlpha (audible ? 0.85f : 0.25f));
+                const int barras = 48;
+                for (int b = 0; b < barras; ++b)
+                {
+                    const float x = onda.getX() + onda.getWidth() * (float) b / barras;
+                    const float h = onda.getHeight()
+                        * (0.25f + 0.7f * std::abs (std::sin (b * 0.55f + (float) i * 1.7f)));
+                    g.fillRect (x, onda.getCentreY() - h / 2.0f, 4.0f, h);
+                }
+                if (tocando && audible)
+                {
+                    const float x = onda.getX() + onda.getWidth() * (pasoActual() / 16.0f);
+                    g.setColour (tema.texto);
+                    g.fillRect (x, (float) onda.getY(), 2.5f, (float) onda.getHeight());
+                }
             }
         }
     }
 
-    int pistaEnPrincipiante (juce::Point<int> p) const
+    int pistaEnTarjetas (juce::Point<int> p) const
     {
         auto area = areaPrincipal.reduced (16, 12);
         area.removeFromTop (26);
-        const int alto = area.getHeight() / 4;
-        for (int i = 0; i < 4; ++i)
+        const int alto = area.getHeight() / juce::jmax (1, (int) pistas.size());
+        for (size_t i = 0; i < pistas.size(); ++i)
             if (area.removeFromTop (alto).contains (p))
-                return i;
+                return (int) i;
         return -1;
     }
 
-    // Ableton vertical: clips en columnas (Semilla).
-    void pintarSemilla (juce::Graphics& g, const jzare::Tema& tema,
-                        juce::Rectangle<int> area)
+    void pintarCuadricula (juce::Graphics& g, const jzare::Tema& tema,
+                           juce::Rectangle<int> area)
     {
         tituloVista (g, tema, area,
-                     "Ableton vertical - Semilla: clips en vivo, toca para activar");
-        const int anchoNombre = 110;
-        const int altoFila = area.getHeight() / 4;
+                     "Clip en vivo (Semilla): toca un clip y usa Reproducir / Detener / Editar");
+        const int anchoNombre = 130;
+        const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
         const int anchoCelda = (area.getWidth() - anchoNombre) / 6;
-        for (int f = 0; f < 4; ++f)
+        for (size_t f = 0; f < pistas.size(); ++f)
         {
             auto fila = area.removeFromTop (altoFila);
+            g.setColour (pistas[f].color);
+            g.fillRect (fila.removeFromLeft (6).reduced (0, 8));
             g.setColour (tema.texto);
-            g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-            g.drawText (nombresPista[(size_t) f], fila.removeFromLeft (anchoNombre),
+            g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
+            g.drawText (pistas[f].nombre, fila.removeFromLeft (anchoNombre - 6),
                         juce::Justification::centredLeft, false);
             for (int c = 0; c < 6; ++c)
             {
                 auto celda = fila.removeFromLeft (anchoCelda).reduced (4, 6);
-                const bool activo = clips[(size_t) f][(size_t) c];
-                const auto color = juce::Colour (coloresPista[(size_t) f]);
-                g.setColour (activo ? color : tema.fondo);
+                const bool activo = pistas[f].clips[(size_t) c];
+                const bool elegido = clipSeleccionado == juce::Point<int> (c, (int) f);
+                g.setColour (activo ? pistas[f].color : tema.fondo);
                 g.fillRoundedRectangle (celda.toFloat(), 10.0f);
-                g.setColour (c == pasoActual() % 6 ? tema.texto : tema.textoSuave);
-                g.drawRoundedRectangle (celda.toFloat(), 10.0f,
-                                        c == pasoActual() % 6 ? 2.6f : 1.2f);
+                g.setColour (elegido ? tema.texto
+                             : c == pasoActual() % 6 ? tema.acento : tema.textoSuave);
+                g.drawRoundedRectangle (celda.toFloat(), 10.0f, elegido ? 3.0f : 1.4f);
                 g.setColour (activo ? juce::Colours::white : tema.textoSuave);
-                g.setFont (juce::FontOptions (17.0f, juce::Font::bold));
+                g.setFont (juce::FontOptions (fuente (17.0f), juce::Font::bold));
                 g.drawText (activo ? ">" : ".", celda,
                             juce::Justification::centred, false);
             }
         }
     }
 
-    juce::Point<int> celdaSemilla (juce::Point<int> p) const
+    juce::Point<int> celdaCuadricula (juce::Point<int> p) const
     {
         auto area = areaPrincipal.reduced (16, 12);
         area.removeFromTop (26);
-        const int anchoNombre = 110;
-        const int altoFila = area.getHeight() / 4;
+        const int anchoNombre = 130;
+        const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
         const int anchoCelda = (area.getWidth() - anchoNombre) / 6;
-        for (int f = 0; f < 4; ++f)
+        for (size_t f = 0; f < pistas.size(); ++f)
         {
             auto fila = area.removeFromTop (altoFila);
             fila.removeFromLeft (anchoNombre);
             for (int c = 0; c < 6; ++c)
                 if (fila.removeFromLeft (anchoCelda).contains (p))
-                    return { c, f };
+                    return { c, (int) f };
         }
         return { -1, -1 };
     }
 
-    // Ableton horizontal / FL playlist: arreglo a lo largo (Rio).
-    void pintarRio (juce::Graphics& g, const jzare::Tema& tema,
-                    juce::Rectangle<int> area)
-    {
-        tituloVista (g, tema, area,
-                     "Horizontal - Rio: arreglo por compases");
-        pintarCarriles (g, tema, area);
-    }
-
-    void pintarPlaylist (juce::Graphics& g, const jzare::Tema& tema,
-                         juce::Rectangle<int> area)
-    {
-        tituloVista (g, tema, area, "FL - Playlist: bloques del arreglo");
-        pintarCarriles (g, tema, area);
-    }
-
     void pintarCarriles (juce::Graphics& g, const jzare::Tema& tema,
-                         juce::Rectangle<int> area)
+                         juce::Rectangle<int> area, const char* titulo)
     {
-        const int anchoNombre = 110;
-        const int altoFila = area.getHeight() / 4;
-        for (int f = 0; f < 4; ++f)
+        tituloVista (g, tema, area, titulo);
+        const int anchoNombre = 130;
+        const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
+        for (size_t f = 0; f < pistas.size(); ++f)
         {
             auto fila = area.removeFromTop (altoFila);
+            g.setColour (pistas[f].color);
+            g.fillRect (fila.removeFromLeft (6).reduced (0, 8));
             g.setColour (tema.texto);
-            g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-            g.drawText (nombresPista[(size_t) f], fila.removeFromLeft (anchoNombre),
+            g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
+            g.drawText (pistas[f].nombre, fila.removeFromLeft (anchoNombre - 6),
                         juce::Justification::centredLeft, false);
             auto carril = fila.reduced (2, 6);
             g.setColour (tema.fondo);
             g.fillRoundedRectangle (carril.toFloat(), 8.0f);
-            const auto color = juce::Colour (coloresPista[(size_t) f]);
             const int anchoBloque = carril.getWidth() / 4;
             for (int b = 0; b < 4; ++b)
             {
                 auto bloque = carril.withX (carril.getX() + b * anchoBloque)
                                     .withWidth (anchoBloque).reduced (3, 5);
-                g.setColour ((f + b) % 2 == 0 ? color : color.withAlpha (0.35f));
+                g.setColour (((int) f + b) % 2 == 0 ? pistas[f].color
+                                                     : pistas[f].color.withAlpha (0.35f));
                 g.fillRoundedRectangle (bloque.toFloat(), 6.0f);
             }
             if (tocando)
             {
-                const float x = carril.getX()
-                    + carril.getWidth() * (pasoActual() / 16.0f);
+                const float x = carril.getX() + carril.getWidth() * (pasoActual() / 16.0f);
                 g.setColour (tema.texto);
                 g.fillRect (x, (float) carril.getY(), 2.5f, (float) carril.getHeight());
             }
         }
     }
 
-    // FL channel rack: secuenciador por pasos.
-    void pintarChannelRack (juce::Graphics& g, const jzare::Tema& tema,
-                            juce::Rectangle<int> area)
+    void pintarPatrones (juce::Graphics& g, const jzare::Tema& tema,
+                         juce::Rectangle<int> area)
     {
         tituloVista (g, tema, area,
-                     "FL - Channel rack: toca los pasos para encenderlos");
-        const int anchoNombre = 110;
-        const int altoFila = area.getHeight() / 4;
+                     "Patrones (Channel rack): toca los pasos para encenderlos");
+        const int anchoNombre = 130;
+        const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
         const int anchoCelda = (area.getWidth() - anchoNombre) / 16;
-        for (int f = 0; f < 4; ++f)
+        for (size_t f = 0; f < pistas.size(); ++f)
         {
             auto fila = area.removeFromTop (altoFila);
+            g.setColour (pistas[f].color);
+            g.fillRect (fila.removeFromLeft (6).reduced (0, 8));
             g.setColour (tema.texto);
-            g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-            g.drawText (nombresPista[(size_t) f], fila.removeFromLeft (anchoNombre),
+            g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
+            g.drawText (pistas[f].nombre, fila.removeFromLeft (anchoNombre - 6),
                         juce::Justification::centredLeft, false);
             for (int s = 0; s < 16; ++s)
             {
                 auto celda = fila.removeFromLeft (anchoCelda).reduced (2, 8);
-                const bool activo = patron[(size_t) f][(size_t) s];
+                const bool activo = pistas[f].patron[(size_t) s];
                 const bool actual = s == pasoActual();
-                const auto color = juce::Colour (coloresPista[(size_t) f]);
                 g.setColour (activo && actual ? tema.texto
-                             : activo ? color
+                             : activo ? pistas[f].color
                              : actual ? tema.acento.withAlpha (0.35f)
                                       : tema.fondo);
                 g.fillRoundedRectangle (celda.toFloat(), 6.0f);
@@ -801,16 +1133,16 @@ private:
     {
         auto area = areaPrincipal.reduced (16, 12);
         area.removeFromTop (26);
-        const int anchoNombre = 110;
-        const int altoFila = area.getHeight() / 4;
+        const int anchoNombre = 130;
+        const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
         const int anchoCelda = (area.getWidth() - anchoNombre) / 16;
-        for (int f = 0; f < 4; ++f)
+        for (size_t f = 0; f < pistas.size(); ++f)
         {
             auto fila = area.removeFromTop (altoFila);
             fila.removeFromLeft (anchoNombre);
             for (int s = 0; s < 16; ++s)
                 if (fila.removeFromLeft (anchoCelda).contains (p))
-                    return { s, f };
+                    return { s, (int) f };
         }
         return { -1, -1 };
     }
@@ -818,10 +1150,13 @@ private:
     void pintarPianoRoll (juce::Graphics& g, const jzare::Tema& tema,
                           juce::Rectangle<int> area)
     {
-        tituloVista (g, tema, area, "FL - Piano roll: notas del patron");
+        tituloVista (g, tema, area, "Piano Roll: notas del patron");
         const int filas = 12;
         const int altoFila = area.getHeight() / filas;
         const int anchoCelda = area.getWidth() / 16;
+        const auto colorNota = juce::isPositiveAndBelow (pistaSeleccionada, (int) pistas.size())
+                                   ? pistas[(size_t) pistaSeleccionada].color
+                                   : tema.acento;
         for (int n = 0; n < filas; ++n)
         {
             auto fila = area.removeFromTop (altoFila);
@@ -831,15 +1166,76 @@ private:
             {
                 auto celda = fila.removeFromLeft (anchoCelda).reduced (1, 1);
                 const bool hayNota = (s * 2 + n) % 7 == 0;
-                g.setColour (hayNota ? tema.acento
-                             : teclaNegra ? tema.fondo.darker (0.08f)
-                                          : tema.fondo);
+                g.setColour (hayNota ? colorNota
+                             : teclaNegra ? tema.fondo.darker (0.08f) : tema.fondo);
                 g.fillRect (celda);
             }
         }
     }
 
-    // Automatizacion en los tres modos: linea con puntos arrastrables.
+    void pintarMezclador (juce::Graphics& g, const jzare::Tema& tema,
+                          juce::Rectangle<int> area)
+    {
+        tituloVista (g, tema, area,
+                     "Mezclador: arrastra en cada pista para ajustar su volumen");
+        const int anchoNombre = 130;
+        const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
+        for (size_t f = 0; f < pistas.size(); ++f)
+        {
+            auto fila = area.removeFromTop (altoFila);
+            g.setColour (pistas[f].color);
+            g.fillRect (fila.removeFromLeft (6).reduced (0, 8));
+            g.setColour (tema.texto);
+            g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
+            g.drawText (pistas[f].nombre, fila.removeFromLeft (anchoNombre - 6),
+                        juce::Justification::centredLeft, false);
+            auto carril = fila.reduced (4, altoFila / 3);
+            g.setColour (tema.fondo);
+            g.fillRoundedRectangle (carril.toFloat(), 8.0f);
+            auto relleno = carril.withWidth ((int) (carril.getWidth() * pistas[f].volumen));
+            g.setColour (pistas[f].color);
+            g.fillRoundedRectangle (relleno.toFloat(), 8.0f);
+            g.setColour (tema.textoSuave);
+            g.setFont (juce::FontOptions (fuente (14.0f)));
+            g.drawText (juce::String ((int) (pistas[f].volumen * 100.0f)) + "%",
+                        carril, juce::Justification::centred, false);
+        }
+    }
+
+    void ajustarVolumenMezclador (juce::Point<int> p)
+    {
+        auto area = areaPrincipal.reduced (16, 12);
+        area.removeFromTop (26);
+        const int anchoNombre = 130;
+        const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
+        for (size_t f = 0; f < pistas.size(); ++f)
+        {
+            auto fila = area.removeFromTop (altoFila);
+            fila.removeFromLeft (anchoNombre);
+            if (fila.contains (p))
+            {
+                pistaSeleccionada = (int) f;
+                pistas[f].volumen = juce::jlimit (0.0f, 1.0f,
+                    (float) (p.x - fila.getX()) / (float) fila.getWidth());
+                return;
+            }
+        }
+    }
+
+    void pintarPanelPlugins (juce::Graphics& g, const jzare::Tema& tema)
+    {
+        auto panel = areaPrincipal.reduced (24, 18);
+        g.setColour (tema.panel);
+        g.fillRoundedRectangle (panel.toFloat(), 14.0f);
+        g.setColour (tema.acento);
+        g.drawRoundedRectangle (panel.toFloat(), 14.0f, 2.0f);
+        g.setColour (tema.texto);
+        g.setFont (juce::FontOptions (fuente (20.0f), juce::Font::bold));
+        g.drawText ("Instrumentos / Efectos VST3 - instalar y cargar",
+                    panel.withHeight (40).translated (14, 4),
+                    juce::Justification::centredLeft, false);
+    }
+
     void pintarAutomatizacion (juce::Graphics& g, const jzare::Tema& tema)
     {
         g.setColour (tema.panel);
@@ -847,11 +1243,10 @@ private:
         g.setColour (tema.acento);
         g.drawRoundedRectangle (areaAutomatizacion.toFloat(), 10.0f, 1.4f);
         g.setColour (tema.textoSuave);
-        g.setFont (juce::FontOptions (13.0f));
+        g.setFont (juce::FontOptions (fuente (13.0f)));
         g.drawText ("Automatizacion - Volumen (arrastra los puntos, doble clic agrega)",
                     areaAutomatizacion.withHeight (20).translated (10, 2),
                     juce::Justification::centredLeft, false);
-
         auto lienzo = lienzoAutomatizacion();
         juce::Path linea;
         auto ordenados = puntosAutomatizacion;
@@ -920,14 +1315,12 @@ private:
                 normalizarEnAutomatizacion (p);
     }
 
-    // Barra del master estilo BandLab: medidor + volumen, en todo modo.
     void pintarMaster (juce::Graphics& g, const jzare::Tema& tema)
     {
         g.setColour (tema.panel);
         g.fillRect (areaMaster);
         g.setColour (tema.acento);
         g.fillRect (areaMaster.withWidth (2));
-
         auto medidor = areaMaster.reduced (16, 8)
                            .withTrimmedTop (34)
                            .withHeight (areaMaster.getHeight() / 2 - 50);
@@ -941,7 +1334,7 @@ private:
         g.fillRoundedRectangle (relleno.toFloat(), 8.0f);
         g.setColour (tema.textoSuave);
         g.drawRoundedRectangle (medidor.toFloat(), 8.0f, 1.2f);
-        g.setFont (juce::FontOptions (12.0f));
+        g.setFont (juce::FontOptions (fuente (12.0f)));
         g.drawText ("0 dB", medidor.withHeight (16).translated (0, -18),
                     juce::Justification::centred, false);
     }
@@ -977,7 +1370,6 @@ private:
                 const double posicion = (double) muestrasTocadas.load();
                 const double dentroDelPaso = std::fmod (posicion, porPaso);
                 const int paso = (int) (posicion / porPaso);
-                // Clic de metronomo suave al inicio de cada tiempo.
                 if (metronomo && paso % 4 == 0 && dentroDelPaso < muestreoActual * 0.045)
                 {
                     const double t = dentroDelPaso / muestreoActual.load();
@@ -985,7 +1377,6 @@ private:
                     senal = (float) (std::sin (2.0 * juce::MathConstants<double>::pi * f * t)
                                      * std::exp (-t * 90.0) * 0.5);
                 }
-                // Pulso musical de referencia para el medidor del master.
                 const double tPaso = dentroDelPaso / muestreoActual.load();
                 senal += (float) (std::sin (2.0 * juce::MathConstants<double>::pi
                                             * 110.0 * tPaso)
@@ -996,7 +1387,6 @@ private:
             for (int c = 0; c < canales; ++c)
                 salida[c][i] = senal;
         }
-        // El plugin VST3 cargado procesa la mezcla, como en un DAW real.
         const juce::ScopedTryLock bloqueo (candadoPlugin);
         if (bloqueo.isLocked() && pluginCargado != nullptr)
         {
@@ -1013,11 +1403,15 @@ private:
 
     //==================================================================
     juce::AudioDeviceManager dispositivos;
+    juce::TooltipWindow consejos { this, 600 };
     Modo modo = Modo::principiante;
-    bool abletonVertical = true;
-    int vistaFL = 0;
+    Subvista subvista = Subvista::cuadricula;
     int indiceTema = 0;
-    juce::String mensaje = "Jzare DAW 0.3.0 - listo";
+    float escalaLetra = 1.0f;
+    int pistaSeleccionada = 0;
+    juce::Point<int> clipSeleccionado { -1, -1 };
+    juce::String mensaje = "Jzare DAW 0.3.1 - listo";
+    std::vector<Pista> pistas;
 
     std::atomic<bool> tocando { false };
     std::atomic<bool> grabando { false };
@@ -1028,23 +1422,6 @@ private:
     std::atomic<float> muestreoActual { 44100.0f };
     std::atomic<long long> muestrasTocadas { 0 };
 
-    std::array<std::array<bool, 6>, 4> clips { {
-        { true, false, true, false, true, false },
-        { true, true, false, false, true, false },
-        { false, true, false, true, false, true },
-        { true, false, false, true, false, false }
-    } };
-    std::array<std::array<bool, 16>, 4> patron { {
-        { true, false, false, false, true, false, false, false,
-          true, false, false, false, true, false, false, false },
-        { true, false, false, true, false, false, true, false,
-          true, false, false, true, false, false, true, false },
-        { true, false, false, false, false, false, false, false,
-          true, false, false, false, false, false, false, false },
-        { true, false, true, false, false, true, false, true,
-          false, true, false, false, true, false, true, false }
-    } };
-    std::array<bool, 4> silencios { false, false, false, false };
     std::vector<juce::Point<float>> puntosAutomatizacion {
         { 0.0f, 0.65f }, { 0.3f, 0.85f }, { 0.55f, 0.45f },
         { 0.8f, 0.9f }, { 1.0f, 0.7f }
@@ -1056,19 +1433,26 @@ private:
 
     juce::Label titulo, etiquetaTempo, etiquetaPosicion, etiquetaMaster,
                 etiquetaPlugin;
-    juce::ComboBox selectorTema, selectorPlugin;
-    juce::TextButton botonVerticalHorizontal, botonPlay, botonGrabar, botonMetronomo,
-                     botonPlugins, botonEscanear, botonCarpeta,
+    juce::ComboBox selectorTema, selectorInstrumentos, selectorEfectos;
+    juce::TextButton botonVerticalHorizontal, botonPlay, botonGrabarAudio,
+                     botonGrabarMidi, botonMetronomo, botonPlugins, botonAyuda,
+                     botonLetra, botonAgregarPista, botonEliminarPista,
+                     botonRenombrarPista, botonClipPlay, botonClipStop,
+                     botonClipEditar, botonEscanear, botonCarpeta,
                      botonCargarPlugin, botonQuitarPlugin;
+    juce::OwnedArray<juce::TextButton> botonesMenu, botonesModo, botonesSubvista;
+    std::vector<std::array<juce::TextButton*, 3>> botonesPista;
+    juce::OwnedArray<juce::TextButton> duenosBotonesPista;
+    juce::Slider sliderTempo, sliderMaster;
+
     bool panelPluginsVisible = false;
+    int fuentePlugin = 0;
     juce::AudioPluginFormatManager gestorFormatos;
     juce::KnownPluginList listaPlugins;
     std::unique_ptr<juce::AudioPluginInstance> pluginCargado;
     std::unique_ptr<VentanaPlugin> ventanaPlugin;
     std::unique_ptr<juce::FileChooser> selectorCarpeta;
     juce::CriticalSection candadoPlugin;
-    juce::Slider sliderTempo, sliderMaster;
-    juce::OwnedArray<juce::TextButton> botonesMenu, botonesModo, botonesFL;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };
@@ -1096,7 +1480,7 @@ class JzareDawApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "Jzare DAW"; }
-    const juce::String getApplicationVersion() override { return "0.3.0"; }
+    const juce::String getApplicationVersion() override { return "0.3.1"; }
 
     void initialise (const juce::String&) override
     {
