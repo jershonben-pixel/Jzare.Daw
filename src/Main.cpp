@@ -117,10 +117,22 @@ public:
         dispositivos.initialiseWithDefaultDevices (0, 2);
         dispositivos.addAudioCallback (this);
         startTimerHz (30);
+        // Si hay un segundo monitor, el mezclador se pone ahi en automatico.
+        juce::Component::SafePointer<MainComponent> seguro (this);
+        juce::MessageManager::callAsync ([seguro]
+        {
+            if (seguro == nullptr)
+                return;
+            const auto pantallas =
+                juce::Desktop::getInstance().getDisplays().displays;
+            if (pantallas.size() >= 2)
+                seguro->abrirSegundaPantallaEn (pantallas[1].userArea, true);
+        });
     }
 
     ~MainComponent() override
     {
+        ventanaSegunda.reset();
         quitarPlugin();
         dispositivos.removeAudioCallback (this);
         dispositivos.closeAudioDevice();
@@ -827,7 +839,7 @@ private:
                     "Guardar versiones, exportar pistas, deshacer, metadatos", 3);
         botonSegundaPantalla.setButtonText (
             juce::String::fromUTF8 ("\u25a6 2a pantalla"));
-        botonSegundaPantalla.setTooltip ("Ventana flotante para arrastrar a un segundo monitor");
+        botonSegundaPantalla.setTooltip ("Mezclador en segunda pantalla: abre o quita la ventana");
         botonSegundaPantalla.onClick = [this] { abrirSegundaPantalla(); };
         addAndMakeVisible (botonSegundaPantalla);
 
@@ -1744,61 +1756,359 @@ private:
     };
 
 
-    // Ventana flotante para un segundo monitor: se arrastra fuera de la
-    // ventana principal y se cierra sin afectar el proyecto.
-    struct ContenidoSegundaPantalla final : juce::Component
+    // Ventana de segunda pantalla: si hay segundo monitor se abre sola
+    // con el mezclador; el selector permite poner otra cosa o quitarla.
+    // No reparenta componentes: dibuja una vista espejo con datos y
+    // callbacks seguros hacia la ventana principal.
+    struct DatosSegundaPantalla
     {
+        struct Tira
+        {
+            juce::String nombre;
+            juce::Colour color;
+            float volumen = 0.8f;
+            bool silencio = false;
+            bool solo = false;
+        };
+        std::vector<Tira> tiras;
+        juce::StringArray instrumentos, efectos, vst3;
+        juce::String proyecto;
+        float tempo = 120.0f;
+        int compasNumerador = 4, compasDenominador = 4;
+    };
+
+    struct ContenidoSegundaPantalla final : juce::Component,
+                                            private juce::Timer
+    {
+        std::function<DatosSegundaPantalla()> obtenerDatos;
+        std::function<void (int, float)> alCambiarVolumen;
+        std::function<void (int, bool)> alCambiarSilencio;
+        std::function<void (int, bool)> alCambiarSolo;
+        std::function<void()> alCerrar;
+
         ContenidoSegundaPantalla()
         {
             titulo.setText ("Jzare DAW - segunda pantalla",
                             juce::dontSendNotification);
-            titulo.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+            titulo.setFont (juce::FontOptions (19.0f, juce::Font::bold));
             addAndMakeVisible (titulo);
-            texto.setText ("Arrastra esta ventana a tu segundo monitor. "
-                           "Aqui puedes vigilar el proyecto mientras produces "
-                           "en la ventana principal. Cierrala con la X cuando "
-                           "ya no la necesites; tu proyecto no se pierde.",
-                           juce::dontSendNotification);
-            texto.setJustificationType (juce::Justification::topLeft);
-            addAndMakeVisible (texto);
-            setSize (520, 300);
+
+            selector.addItem ("Mezclador", 1);
+            selector.addItem ("Explorador", 2);
+            selector.addItem ("Proyecto", 3);
+            selector.addItem ("Nada (quitar)", 4);
+            selector.setSelectedId (1, juce::dontSendNotification);
+            selector.setTooltip ("Que mostrar en esta pantalla");
+            selector.onChange = [this]
+            {
+                modo = selector.getSelectedId();
+                actualizar();
+                resized();
+                repaint();
+            };
+            addAndMakeVisible (selector);
+
+            botonCerrar.setButtonText ("X Cerrar");
+            botonCerrar.setTooltip ("Quitar la ventana de segunda pantalla");
+            botonCerrar.onClick = [this] { if (alCerrar) alCerrar(); };
+            addAndMakeVisible (botonCerrar);
+
+            for (int i = 0; i < 16; ++i)
+            {
+                nombres[(size_t) i].setJustificationType (
+                    juce::Justification::centred);
+                nombres[(size_t) i].setFont (juce::FontOptions (13.0f));
+                addChildComponent (nombres[(size_t) i]);
+
+                auto& deslizador = volumenes[(size_t) i];
+                deslizador.setSliderStyle (juce::Slider::LinearVertical);
+                deslizador.setRange (0.0, 1.0, 0.01);
+                deslizador.setTextBoxStyle (juce::Slider::NoTextBox,
+                                            false, 0, 0);
+                deslizador.onValueChange = [this, i]
+                {
+                    if (alCambiarVolumen)
+                        alCambiarVolumen (i, (float) volumenes[(size_t) i]
+                                                     .getValue());
+                };
+                addChildComponent (deslizador);
+
+                silencios[(size_t) i].setButtonText ("Silenciar");
+                silencios[(size_t) i].setClickingTogglesState (true);
+                silencios[(size_t) i].onClick = [this, i]
+                {
+                    if (alCambiarSilencio)
+                        alCambiarSilencio (i, silencios[(size_t) i]
+                                                  .getToggleState());
+                };
+                addChildComponent (silencios[(size_t) i]);
+
+                solos[(size_t) i].setButtonText ("Solo");
+                solos[(size_t) i].setClickingTogglesState (true);
+                solos[(size_t) i].onClick = [this, i]
+                {
+                    if (alCambiarSolo)
+                        alCambiarSolo (i, solos[(size_t) i].getToggleState());
+                };
+                addChildComponent (solos[(size_t) i]);
+            }
+            setSize (760, 520);
+            startTimerHz (8);
         }
+
+        void timerCallback() override { actualizar(); }
+
+        void actualizar()
+        {
+            if (obtenerDatos)
+                datos = obtenerDatos();
+            const bool mezclador = modo == 1;
+            for (int i = 0; i < 16; ++i)
+            {
+                const bool visible = mezclador
+                    && i < (int) datos.tiras.size();
+                nombres[(size_t) i].setVisible (visible);
+                volumenes[(size_t) i].setVisible (visible);
+                silencios[(size_t) i].setVisible (visible);
+                solos[(size_t) i].setVisible (visible);
+                if (! visible)
+                    continue;
+                const auto& tira = datos.tiras[(size_t) i];
+                nombres[(size_t) i].setText (tira.nombre,
+                                             juce::dontSendNotification);
+                if (! volumenes[(size_t) i].isMouseButtonDown())
+                    volumenes[(size_t) i].setValue (tira.volumen,
+                                                    juce::dontSendNotification);
+                silencios[(size_t) i].setToggleState (
+                    tira.silencio, juce::dontSendNotification);
+                solos[(size_t) i].setToggleState (
+                    tira.solo, juce::dontSendNotification);
+            }
+            repaint();
+        }
+
         void paint (juce::Graphics& g) override
         {
             g.fillAll (juce::Colour (0xfff3ead9));
+            auto area = getLocalBounds().reduced (16, 12);
+            area.removeFromTop (44);
+            g.setColour (juce::Colour (0xff1a1712));
+            if (modo == 1)
+            {
+                // Tiras del mezclador: color de pista sobre cada deslizador.
+                const int n = juce::jmax (1, (int) datos.tiras.size());
+                const int ancho = area.getWidth() / n;
+                for (int i = 0; i < (int) datos.tiras.size(); ++i)
+                {
+                    auto tira = area.withX (area.getX() + i * ancho)
+                                    .withWidth (ancho).reduced (4, 0);
+                    g.setColour (datos.tiras[(size_t) i].color);
+                    g.fillRoundedRectangle (
+                        tira.removeFromTop (10).toFloat(), 4.0f);
+                }
+            }
+            else if (modo == 2)
+            {
+                const char* titulos[] = { "Instrumentos", "Efectos", "VST3" };
+                const juce::StringArray* listas[] = { &datos.instrumentos,
+                                                      &datos.efectos,
+                                                      &datos.vst3 };
+                const int ancho = area.getWidth() / 3;
+                for (int c = 0; c < 3; ++c)
+                {
+                    auto columna = area.withX (area.getX() + c * ancho)
+                                       .withWidth (ancho).reduced (6, 0);
+                    g.setColour (juce::Colour (0xff141414));
+                    g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+                    g.drawText (titulos[c], columna.removeFromTop (28),
+                                juce::Justification::centredLeft, false);
+                    g.setFont (juce::FontOptions (14.0f));
+                    for (const auto& nombre : *listas[c])
+                    {
+                        g.setColour (juce::Colour (0xfffffaf0));
+                        auto caja = columna.removeFromTop (34).reduced (0, 3);
+                        g.fillRoundedRectangle (caja.toFloat(), 7.0f);
+                        g.setColour (juce::Colour (0xff1a1712));
+                        g.drawText (nombre, caja.reduced (9, 0),
+                                    juce::Justification::centredLeft, false);
+                    }
+                }
+            }
+            else if (modo == 3)
+            {
+                g.setFont (juce::FontOptions (17.0f));
+                juce::String texto = "Proyecto: " + datos.proyecto
+                    + "\nTempo: " + juce::String ((int) datos.tempo) + " BPM"
+                    + "\nCompas: " + juce::String (datos.compasNumerador)
+                    + "/" + juce::String (datos.compasDenominador)
+                    + "\nPistas: " + juce::String ((int) datos.tiras.size())
+                    + "\n\n";
+                for (const auto& tira : datos.tiras)
+                    texto += "- " + tira.nombre + "\n";
+                g.drawMultiLineText (texto, area.getX(), area.getY() + 20,
+                                     area.getWidth());
+            }
+            else
+            {
+                g.setFont (juce::FontOptions (16.0f));
+                g.drawText ("Nada en esta pantalla. Elige Mezclador, "
+                            "Explorador o Proyecto arriba, o cierra con X.",
+                            area, juce::Justification::centred, true);
+            }
         }
+
         void resized() override
         {
-            auto area = getLocalBounds().reduced (18, 14);
-            titulo.setBounds (area.removeFromTop (34));
-            texto.setBounds (area);
+            auto area = getLocalBounds().reduced (16, 12);
+            auto fila = area.removeFromTop (40);
+            titulo.setBounds (fila.removeFromLeft (300));
+            botonCerrar.setBounds (fila.removeFromRight (96).reduced (3, 3));
+            selector.setBounds (fila.removeFromRight (190).reduced (3, 3));
+            area.removeFromTop (4);
+            if (modo != 1)
+                return;
+            const int n = juce::jmax (1, (int) datos.tiras.size());
+            const int ancho = area.getWidth() / n;
+            for (int i = 0; i < 16; ++i)
+            {
+                auto tira = area.withX (area.getX() + i * ancho)
+                                .withWidth (ancho).reduced (4, 0);
+                tira.removeFromTop (14);
+                nombres[(size_t) i].setBounds (tira.removeFromTop (40));
+                solos[(size_t) i].setBounds (
+                    tira.removeFromBottom (36).reduced (2, 3));
+                silencios[(size_t) i].setBounds (
+                    tira.removeFromBottom (36).reduced (2, 3));
+                volumenes[(size_t) i].setBounds (tira.reduced (8, 4));
+            }
         }
-        juce::Label titulo, texto;
+
+        int modo = 1;   // 1 mezclador, 2 explorador, 3 proyecto, 4 nada
+        DatosSegundaPantalla datos;
+        juce::Label titulo;
+        juce::ComboBox selector;
+        juce::TextButton botonCerrar;
+        std::array<juce::Label, 16> nombres;
+        std::array<juce::Slider, 16> volumenes;
+        std::array<juce::TextButton, 16> silencios, solos;
     };
 
     struct VentanaSegundaPantalla final : juce::DocumentWindow
     {
-        VentanaSegundaPantalla()
+        explicit VentanaSegundaPantalla (ContenidoSegundaPantalla* contenido)
             : DocumentWindow ("Jzare DAW - segunda pantalla",
                               juce::Colour (0xfff3ead9),
                               DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
-            setContentOwned (new ContenidoSegundaPantalla(), true);
+            setContentOwned (contenido, true);
             setResizable (true, true);
-            centreWithSize (520, 300);
+            centreWithSize (760, 520);
         }
         void closeButtonPressed() override { setVisible (false); }
     };
 
-    void abrirSegundaPantalla()
+    void crearVentanaSegunda()
+    {
+        auto* contenido = new ContenidoSegundaPantalla();
+        contenido->obtenerDatos = [this]
+        {
+            DatosSegundaPantalla datos;
+            for (const auto& pista : pistas)
+                datos.tiras.push_back ({ pista.nombre, pista.color,
+                                         pista.volumen, pista.silencio,
+                                         pista.solo });
+            datos.instrumentos = { "Piano", "Guitarra", "Bajo", "Cuerdas",
+                                   "Sintetizador", "Bateria" };
+            datos.efectos = { "Reverberacion", "Delay", "EQ", "Compresor",
+                              "Chorus", "Distorsion" };
+            datos.vst3 = { "Jzare Pack", "Jzare VST Granular" };
+            for (const auto& tipo : listaPlugins.getTypes())
+                datos.vst3.add (tipo.name);
+            datos.proyecto = "Mi proyecto Jzare";
+            datos.tempo = tempo.load();
+            datos.compasNumerador = compasNumerador.load();
+            datos.compasDenominador = compasDenominador.load();
+            return datos;
+        };
+        contenido->alCambiarVolumen = [this] (int i, float valor)
+        {
+            if (juce::isPositiveAndBelow (i, (int) pistas.size()))
+            {
+                pistas[(size_t) i].volumen = valor;
+                repaint();
+            }
+        };
+        contenido->alCambiarSilencio = [this] (int i, bool valor)
+        {
+            if (juce::isPositiveAndBelow (i, (int) pistas.size()))
+            {
+                pistas[(size_t) i].silencio = valor;
+                repaint();
+            }
+        };
+        contenido->alCambiarSolo = [this] (int i, bool valor)
+        {
+            if (juce::isPositiveAndBelow (i, (int) pistas.size()))
+            {
+                pistas[(size_t) i].solo = valor;
+                repaint();
+            }
+        };
+        contenido->alCerrar = [this]
+        {
+            if (ventanaSegunda != nullptr)
+                ventanaSegunda->setVisible (false);
+            mensaje = "Segunda pantalla quitada";
+            repaint();
+        };
+        ventanaSegunda = std::make_unique<VentanaSegundaPantalla> (contenido);
+    }
+
+    void abrirSegundaPantallaEn (juce::Rectangle<int> areaPantalla,
+                                 bool automatico)
     {
         if (ventanaSegunda == nullptr)
-            ventanaSegunda = std::make_unique<VentanaSegundaPantalla>();
+            crearVentanaSegunda();
+        // Centrada en el segundo monitor, sin salirse de su area util.
+        const auto destino = areaPantalla.reduced (40, 40)
+            .withSizeKeepingCentre (
+                juce::jmin (900, areaPantalla.getWidth() - 80),
+                juce::jmin (620, areaPantalla.getHeight() - 80));
+        ventanaSegunda->setBounds (destino);
         ventanaSegunda->setVisible (true);
         ventanaSegunda->toFront (true);
-        mensaje = "Ventana de segunda pantalla abierta: arrastrala a tu otro monitor";
+        mensaje = automatico
+            ? "Segunda pantalla detectada: mezclador puesto ahi en automatico"
+            : "Mezclador en la segunda pantalla";
         repaint();
+    }
+
+    void abrirSegundaPantalla()
+    {
+        // Boton manual: abre en el segundo monitor si existe; si ya esta
+        // abierta, la quita.
+        if (ventanaSegunda != nullptr && ventanaSegunda->isVisible())
+        {
+            ventanaSegunda->setVisible (false);
+            mensaje = "Segunda pantalla quitada";
+            repaint();
+            return;
+        }
+        const auto pantallas =
+            juce::Desktop::getInstance().getDisplays().displays;
+        if (pantallas.size() >= 2)
+            abrirSegundaPantallaEn (pantallas[1].userArea, false);
+        else
+        {
+            if (ventanaSegunda == nullptr)
+                crearVentanaSegunda();
+            ventanaSegunda->centreWithSize (760, 520);
+            ventanaSegunda->setVisible (true);
+            ventanaSegunda->toFront (true);
+            mensaje = "Ventana de segunda pantalla abierta: arrastrala a tu otro monitor";
+            repaint();
+        }
     }
 
     // Ajustes del metronomo: compas, subdivision, acento y volumen.
