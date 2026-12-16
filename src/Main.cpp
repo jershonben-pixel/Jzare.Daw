@@ -1075,9 +1075,6 @@ private:
                 pista.clips.fill (false);
                 pista.patron.fill (false);
                 pista.notas.clear();
-                pista.automatizacion.clear();
-                for (auto& curva : pista.automatizacionParametros)
-                    curva.clear();
             }
             metaNombre = "Proyecto nuevo";
             editorMetaNombre.setText (metaNombre, false);
