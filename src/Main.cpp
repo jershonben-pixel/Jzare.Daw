@@ -138,6 +138,16 @@ public:
         dispositivos.closeAudioDevice();
     }
 
+    // Distribucion tipo Cakewalk (solo distribucion, esencia Jzare):
+    // inspector a la izquierda, pistas al centro, carpeta a la derecha.
+    bool esVistaCakewalk() const
+    {
+        return modo == Modo::ableton
+            && (subvista == Subvista::cuadricula
+                || subvista == Subvista::arreglo)
+            && panelEstudio == 0;
+    }
+
     //==================================================================
     void paint (juce::Graphics& g) override
     {
@@ -145,6 +155,12 @@ public:
         g.fillAll (tema.fondo);
         pintarBarraSuperior (g, tema);
         pintarAreaPrincipal (g, tema);
+        if (esVistaCakewalk())
+        {
+            pintarInspector (g, tema);
+            if (! panelPluginsVisible && ! exploradorVisible)
+                pintarCarpeta (g, tema);
+        }
         if (panelPluginsVisible)
             pintarPanelPlugins (g, tema);
         if (exploradorVisible)
@@ -238,6 +254,21 @@ public:
             areaExploradorRect.removeFromLeft (4);
             areaPrincipal.removeFromRight (4);
         }
+        // Cakewalk: inspector izquierdo siempre; carpeta derecha cuando
+        // no hay panel de efectos/explorador abierto (esos conservan su
+        // mitad pantalla). El centro queda para las pistas.
+        areaInspector = {};
+        areaCarpeta = {};
+        if (esVistaCakewalk())
+        {
+            areaInspector = areaPrincipal.removeFromLeft (216);
+            areaPrincipal.removeFromLeft (6);
+            if (! panelPluginsVisible && ! exploradorVisible)
+            {
+                areaCarpeta = areaPrincipal.removeFromRight (272);
+                areaPrincipal.removeFromRight (6);
+            }
+        }
         botonCerrarExplorador.setVisible (exploradorVisible);
         const bool verBotonesPista = modo == Modo::principiante
                                   && subvista == Subvista::cuadricula
@@ -282,19 +313,47 @@ public:
             b->setBounds (filaSubvistas.removeFromLeft (150).reduced (3, 3));
 
         auto filaTransporte = sup;
-        botonPlay.setBounds (filaTransporte.removeFromLeft (88).reduced (3, 3));
-        botonGrabarAudio.setBounds (filaTransporte.removeFromLeft (122).reduced (3, 3));
-        botonGrabarMidi.setBounds (filaTransporte.removeFromLeft (112).reduced (3, 3));
-        botonMetronomo.setBounds (filaTransporte.removeFromLeft (132).reduced (3, 3));
-        etiquetaTempo.setBounds (filaTransporte.removeFromLeft (82));
-        sliderTempo.setBounds (filaTransporte.removeFromLeft (104).reduced (3, 6));
-        etiquetaPosicion.setBounds (filaTransporte.removeFromLeft (104));
-        botonPlugins.setBounds (filaTransporte.removeFromLeft (150).reduced (3, 3));
-        botonExplorador.setBounds (filaTransporte.removeFromLeft (124).reduced (3, 3));
-        botonEditorAudio.setBounds (filaTransporte.removeFromLeft (96).reduced (3, 3));
-        botonAudioES.setBounds (filaTransporte.removeFromLeft (96).reduced (3, 3));
-        botonProyecto.setBounds (filaTransporte.removeFromLeft (104).reduced (3, 3));
-        botonSegundaPantalla.setBounds (filaTransporte.removeFromLeft (128).reduced (3, 3));
+        if (esVistaCakewalk())
+        {
+            // Herramientas a la derecha de la fila de vistas.
+            botonSegundaPantalla.setBounds (filaSubvistas.removeFromRight (118).reduced (3, 3));
+            botonProyecto.setBounds (filaSubvistas.removeFromRight (96).reduced (3, 3));
+            botonAudioES.setBounds (filaSubvistas.removeFromRight (88).reduced (3, 3));
+            botonEditorAudio.setBounds (filaSubvistas.removeFromRight (96).reduced (3, 3));
+            botonExplorador.setBounds (filaSubvistas.removeFromRight (116).reduced (3, 3));
+            botonPlugins.setBounds (filaSubvistas.removeFromRight (142).reduced (3, 3));
+            // Transporte al centro con tiempo grande.
+            const int anchoTransporte = 88 + 122 + 112 + 132 + 92 + 110 + 150;
+            auto centro = filaTransporte.withSizeKeepingCentre (anchoTransporte,
+                                                                filaTransporte.getHeight());
+            botonPlay.setBounds (centro.removeFromLeft (88).reduced (3, 3));
+            botonGrabarAudio.setBounds (centro.removeFromLeft (122).reduced (3, 3));
+            botonGrabarMidi.setBounds (centro.removeFromLeft (112).reduced (3, 3));
+            botonMetronomo.setBounds (centro.removeFromLeft (132).reduced (3, 3));
+            etiquetaPosicion.setFont (juce::FontOptions (28.0f, juce::Font::bold));
+            etiquetaPosicion.setBounds (centro.removeFromLeft (150));
+            etiquetaTempo.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+            etiquetaTempo.setBounds (centro.removeFromLeft (92));
+            sliderTempo.setBounds (centro.removeFromLeft (110).reduced (3, 6));
+        }
+        else
+        {
+            etiquetaPosicion.setFont (juce::FontOptions (19.0f, juce::Font::bold));
+            etiquetaTempo.setFont (juce::FontOptions (17.0f, juce::Font::bold));
+            botonPlay.setBounds (filaTransporte.removeFromLeft (88).reduced (3, 3));
+            botonGrabarAudio.setBounds (filaTransporte.removeFromLeft (122).reduced (3, 3));
+            botonGrabarMidi.setBounds (filaTransporte.removeFromLeft (112).reduced (3, 3));
+            botonMetronomo.setBounds (filaTransporte.removeFromLeft (132).reduced (3, 3));
+            etiquetaTempo.setBounds (filaTransporte.removeFromLeft (82));
+            sliderTempo.setBounds (filaTransporte.removeFromLeft (104).reduced (3, 6));
+            etiquetaPosicion.setBounds (filaTransporte.removeFromLeft (104));
+            botonPlugins.setBounds (filaTransporte.removeFromLeft (150).reduced (3, 3));
+            botonExplorador.setBounds (filaTransporte.removeFromLeft (124).reduced (3, 3));
+            botonEditorAudio.setBounds (filaTransporte.removeFromLeft (96).reduced (3, 3));
+            botonAudioES.setBounds (filaTransporte.removeFromLeft (96).reduced (3, 3));
+            botonProyecto.setBounds (filaTransporte.removeFromLeft (104).reduced (3, 3));
+            botonSegundaPantalla.setBounds (filaTransporte.removeFromLeft (128).reduced (3, 3));
+        }
 
         auto m = areaMaster.reduced (10, 8);
         etiquetaMaster.setBounds (m.removeFromTop (26));
@@ -343,7 +402,9 @@ public:
         {
             auto area = areaPrincipal.reduced (16, 12);
             area.removeFromTop (26);
-            const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
+            const int altoFila = esVistaCakewalk()
+                ? juce::jmin (56, area.getHeight() / juce::jmax (1, (int) pistas.size()))
+                : area.getHeight() / juce::jmax (1, (int) pistas.size());
             const int anchoCelda = (area.getWidth() - 96) / 6;
             auto celda = juce::Rectangle<int> (
                 area.getX() + 96 + clipSeleccionado.x * anchoCelda,
@@ -479,8 +540,71 @@ public:
                 }
             return;
         }
+        if (esVistaCakewalk() && areaInspector.contains (p))
+        {
+            if (auto* pista = pistaActual())
+            {
+                const auto zonas = zonasInspector();
+                if (zonas[0].contains (p))
+                    pista->volumen = juce::jlimit (0.0f, 1.0f,
+                        (float) (p.x - zonas[0].getX())
+                            / (float) juce::jmax (1, zonas[0].getWidth()));
+                else if (zonas[1].contains (p))
+                    pista->panoramico = juce::jlimit (0.0f, 1.0f,
+                        (float) (p.x - zonas[1].getX())
+                            / (float) juce::jmax (1, zonas[1].getWidth()));
+                else if (zonas[2].contains (p))
+                    pista->silencio = ! pista->silencio;
+                else if (zonas[3].contains (p))
+                    pista->solo = ! pista->solo;
+            }
+            repaint();
+            return;
+        }
+        if (esVistaCakewalk() && ! panelPluginsVisible && ! exploradorVisible
+            && areaCarpeta.contains (p))
+        {
+            const auto pestanas = pestanasCarpeta();
+            for (int i = 0; i < 3; ++i)
+                if (pestanas[(size_t) i].contains (p))
+                {
+                    pestanaCarpeta = i;
+                    repaint();
+                    return;
+                }
+            for (const auto& item : itemsCarpeta())
+                if (item.caja.contains (p))
+                {
+                    arrastrePlugin = item.nombre;
+                    posicionArrastre = p;
+                    repaint();
+                    return;
+                }
+            return;
+        }
         if (! areaPrincipal.contains (p))
             return;
+        // Cakewalk: tocar la cabecera de una pista la selecciona
+        // (y se ve en el inspector); en Arreglo, tocar la fila tambien.
+        if (esVistaCakewalk())
+        {
+            auto area = areaPrincipal.reduced (16, 12);
+            area.removeFromTop (26);
+            const int altoFila = juce::jmin (56, area.getHeight()
+                / juce::jmax (1, (int) pistas.size()));
+            if (altoFila > 0 && p.y >= area.getY())
+            {
+                const int fila = (p.y - area.getY()) / altoFila;
+                if (juce::isPositiveAndBelow (fila, (int) pistas.size())
+                    && (subvista == Subvista::arreglo
+                        || p.x < area.getX() + 96))
+                {
+                    pistaSeleccionada = fila;
+                    repaint();
+                    return;
+                }
+            }
+        }
 
         if (modo == Modo::principiante && subvista == Subvista::cuadricula)
         {
@@ -2485,7 +2609,7 @@ private:
         for (const auto& pantalla : pantallas)
             if (pantalla.userArea.contains (limitesAntesAchicar.getCentre()))
                 area = pantalla.userArea;
-        if (area == limitesAntesAchicar && ! pantallas.empty())
+        if (area == limitesAntesAchicar && ! pantallas.isEmpty())
             area = pantallas[0].userArea;
         const int ancho = juce::jmin (420, area.getWidth());
         const int alto = juce::jmin (320, area.getHeight());
@@ -2919,23 +3043,72 @@ private:
         return -1;
     }
 
+
+    // Regla de compases sobre la linea de tiempo (distribucion Cakewalk).
+    void pintarReglaCompases (juce::Graphics& g, const jzare::Tema& tema,
+                              juce::Rectangle<int> franja, int anchoNombre,
+                              int divisiones)
+    {
+        auto regla = franja.withTrimmedLeft (anchoNombre);
+        if (regla.getWidth() <= 0 || divisiones <= 0)
+            return;
+        const int ancho = regla.getWidth() / divisiones;
+        g.setFont (juce::FontOptions (fuente (11.0f), juce::Font::bold));
+        for (int i = 0; i < divisiones; ++i)
+        {
+            auto celda = regla.removeFromLeft (ancho);
+            g.setColour (tema.textoSuave);
+            g.fillRect (celda.getX(), celda.getBottom() - 8, 1, 8);
+            g.drawText (juce::String (i + 1), celda.reduced (4, 0),
+                        juce::Justification::centredLeft, false);
+        }
+    }
+
     void pintarCuadricula (juce::Graphics& g, const jzare::Tema& tema,
                            juce::Rectangle<int> area)
     {
+        auto franjaTitulo = area.withHeight (26);
         tituloVista (g, tema, area,
                      "Clip en vivo (Semilla): toca un clip y usa Reproducir / Detener / Editar");
         const int anchoNombre = 96;
-        const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
+        if (esVistaCakewalk())
+            pintarReglaCompases (g, tema, franjaTitulo, anchoNombre, 6);
+        const int altoFila = esVistaCakewalk()
+            ? juce::jmin (56, area.getHeight() / juce::jmax (1, (int) pistas.size()))
+            : area.getHeight() / juce::jmax (1, (int) pistas.size());
         const int anchoCelda = (area.getWidth() - anchoNombre) / 6;
         for (size_t f = 0; f < pistas.size(); ++f)
         {
             auto fila = area.removeFromTop (altoFila);
             g.setColour (pistas[f].color);
             g.fillRect (fila.removeFromLeft (6).reduced (0, 8));
+            if (esVistaCakewalk() && (int) f == pistaSeleccionada)
+            {
+                g.setColour (pistas[f].color.withAlpha (0.18f));
+                g.fillRoundedRectangle (fila.toFloat(), 6.0f);
+            }
             g.setColour (tema.texto);
             g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
-            g.drawText (pistas[f].nombre, fila.removeFromLeft (anchoNombre - 6),
+            auto cabecera = fila.removeFromLeft (anchoNombre - 6);
+            g.drawText (pistas[f].nombre,
+                        esVistaCakewalk() ? cabecera.withTrimmedBottom (18) : cabecera,
                         juce::Justification::centredLeft, false);
+            if (esVistaCakewalk())
+            {
+                auto filaMS = cabecera.removeFromBottom (18);
+                auto cajaM = filaMS.removeFromLeft (26).reduced (1, 1);
+                auto cajaS = filaMS.removeFromLeft (26).reduced (1, 1);
+                g.setColour (pistas[f].silencio ? juce::Colour (0xffe53935)
+                                                 : tema.fondo);
+                g.fillRoundedRectangle (cajaM.toFloat(), 4.0f);
+                g.setColour (pistas[f].solo ? juce::Colour (0xfff2a541)
+                                             : tema.fondo);
+                g.fillRoundedRectangle (cajaS.toFloat(), 4.0f);
+                g.setColour (tema.texto);
+                g.setFont (juce::FontOptions (fuente (11.0f), juce::Font::bold));
+                g.drawText ("M", cajaM, juce::Justification::centred, false);
+                g.drawText ("S", cajaS, juce::Justification::centred, false);
+            }
             for (int c = 0; c < 6; ++c)
             {
                 auto celda = fila.removeFromLeft (anchoCelda).reduced (4, 6);
@@ -2959,7 +3132,9 @@ private:
         auto area = areaPrincipal.reduced (16, 12);
         area.removeFromTop (26);
         const int anchoNombre = 96;
-        const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
+        const int altoFila = esVistaCakewalk()
+            ? juce::jmin (56, area.getHeight() / juce::jmax (1, (int) pistas.size()))
+            : area.getHeight() / juce::jmax (1, (int) pistas.size());
         const int anchoCelda = (area.getWidth() - anchoNombre) / 6;
         for (size_t f = 0; f < pistas.size(); ++f)
         {
@@ -2975,18 +3150,46 @@ private:
     void pintarCarriles (juce::Graphics& g, const jzare::Tema& tema,
                          juce::Rectangle<int> area, const char* titulo)
     {
+        auto franjaTitulo = area.withHeight (26);
         tituloVista (g, tema, area, titulo);
         const int anchoNombre = 96;
-        const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
+        if (esVistaCakewalk())
+            pintarReglaCompases (g, tema, franjaTitulo, anchoNombre, 8);
+        const int altoFila = esVistaCakewalk()
+            ? juce::jmin (56, area.getHeight() / juce::jmax (1, (int) pistas.size()))
+            : area.getHeight() / juce::jmax (1, (int) pistas.size());
         for (size_t f = 0; f < pistas.size(); ++f)
         {
             auto fila = area.removeFromTop (altoFila);
             g.setColour (pistas[f].color);
             g.fillRect (fila.removeFromLeft (6).reduced (0, 8));
+            if (esVistaCakewalk() && (int) f == pistaSeleccionada)
+            {
+                g.setColour (pistas[f].color.withAlpha (0.18f));
+                g.fillRoundedRectangle (fila.toFloat(), 6.0f);
+            }
             g.setColour (tema.texto);
             g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
-            g.drawText (pistas[f].nombre, fila.removeFromLeft (anchoNombre - 6),
+            auto cabecera = fila.removeFromLeft (anchoNombre - 6);
+            g.drawText (pistas[f].nombre,
+                        esVistaCakewalk() ? cabecera.withTrimmedBottom (18) : cabecera,
                         juce::Justification::centredLeft, false);
+            if (esVistaCakewalk())
+            {
+                auto filaMS = cabecera.removeFromBottom (18);
+                auto cajaM = filaMS.removeFromLeft (26).reduced (1, 1);
+                auto cajaS = filaMS.removeFromLeft (26).reduced (1, 1);
+                g.setColour (pistas[f].silencio ? juce::Colour (0xffe53935)
+                                                 : tema.fondo);
+                g.fillRoundedRectangle (cajaM.toFloat(), 4.0f);
+                g.setColour (pistas[f].solo ? juce::Colour (0xfff2a541)
+                                             : tema.fondo);
+                g.fillRoundedRectangle (cajaS.toFloat(), 4.0f);
+                g.setColour (tema.texto);
+                g.setFont (juce::FontOptions (fuente (11.0f), juce::Font::bold));
+                g.drawText ("M", cajaM, juce::Justification::centred, false);
+                g.drawText ("S", cajaS, juce::Justification::centred, false);
+            }
             auto carril = fila.reduced (2, 6);
             g.setColour (tema.fondo);
             g.fillRoundedRectangle (carril.toFloat(), 8.0f);
@@ -3021,10 +3224,33 @@ private:
             auto fila = area.removeFromTop (altoFila);
             g.setColour (pistas[f].color);
             g.fillRect (fila.removeFromLeft (6).reduced (0, 8));
+            if (esVistaCakewalk() && (int) f == pistaSeleccionada)
+            {
+                g.setColour (pistas[f].color.withAlpha (0.18f));
+                g.fillRoundedRectangle (fila.toFloat(), 6.0f);
+            }
             g.setColour (tema.texto);
             g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
-            g.drawText (pistas[f].nombre, fila.removeFromLeft (anchoNombre - 6),
+            auto cabecera = fila.removeFromLeft (anchoNombre - 6);
+            g.drawText (pistas[f].nombre,
+                        esVistaCakewalk() ? cabecera.withTrimmedBottom (18) : cabecera,
                         juce::Justification::centredLeft, false);
+            if (esVistaCakewalk())
+            {
+                auto filaMS = cabecera.removeFromBottom (18);
+                auto cajaM = filaMS.removeFromLeft (26).reduced (1, 1);
+                auto cajaS = filaMS.removeFromLeft (26).reduced (1, 1);
+                g.setColour (pistas[f].silencio ? juce::Colour (0xffe53935)
+                                                 : tema.fondo);
+                g.fillRoundedRectangle (cajaM.toFloat(), 4.0f);
+                g.setColour (pistas[f].solo ? juce::Colour (0xfff2a541)
+                                             : tema.fondo);
+                g.fillRoundedRectangle (cajaS.toFloat(), 4.0f);
+                g.setColour (tema.texto);
+                g.setFont (juce::FontOptions (fuente (11.0f), juce::Font::bold));
+                g.drawText ("M", cajaM, juce::Justification::centred, false);
+                g.drawText ("S", cajaS, juce::Justification::centred, false);
+            }
             for (int s = 0; s < 16; ++s)
             {
                 auto celda = fila.removeFromLeft (anchoCelda).reduced (2, 8);
@@ -3462,6 +3688,186 @@ private:
         return items;
     }
 
+
+    // Inspector izquierdo estilo Cakewalk: pista seleccionada.
+    // Zonas clicables: 0 volumen, 1 panoramico, 2 silenciar, 3 solo.
+    std::array<juce::Rectangle<int>, 4> zonasInspector() const
+    {
+        auto interior = areaInspector.reduced (14, 12);
+        interior.removeFromTop (34 + 44 + 30); // titulo, nombre, etiqueta vol
+        auto volumen = interior.removeFromTop (26);
+        interior.removeFromTop (30);           // etiqueta pan
+        auto pan = interior.removeFromTop (26);
+        interior.removeFromTop (16);
+        auto filaMS = interior.removeFromTop (40);
+        auto silencio = filaMS.removeFromLeft (filaMS.getWidth() / 2).reduced (2, 2);
+        auto solo = filaMS.reduced (2, 2);
+        return { volumen, pan, silencio, solo };
+    }
+
+    void pintarInspector (juce::Graphics& g, const jzare::Tema& tema)
+    {
+        if (areaInspector.isEmpty())
+            return;
+        g.setColour (tema.panel);
+        g.fillRoundedRectangle (areaInspector.toFloat(), 12.0f);
+        g.setColour (tema.acento);
+        g.drawRoundedRectangle (areaInspector.toFloat(), 12.0f, 1.6f);
+        auto interior = areaInspector.reduced (14, 12);
+        g.setColour (tema.textoSuave);
+        g.setFont (juce::FontOptions (fuente (13.0f), juce::Font::bold));
+        g.drawText ("INSPECTOR JZARE", interior.removeFromTop (34),
+                    juce::Justification::centredLeft, false);
+        const auto* pista = juce::isPositiveAndBelow (pistaSeleccionada,
+                                                      (int) pistas.size())
+                                ? &pistas[(size_t) pistaSeleccionada] : nullptr;
+        if (pista == nullptr)
+        {
+            g.setColour (tema.texto);
+            g.setFont (juce::FontOptions (fuente (15.0f)));
+            g.drawText ("Sin pista seleccionada", interior.removeFromTop (44),
+                        juce::Justification::centredLeft, false);
+            return;
+        }
+        auto nombre = interior.removeFromTop (44);
+        g.setColour (pista->color);
+        g.fillRect (nombre.removeFromLeft (8).reduced (0, 6));
+        g.setColour (tema.texto);
+        g.setFont (juce::FontOptions (fuente (19.0f), juce::Font::bold));
+        g.drawText (pista->nombre, nombre.reduced (8, 0),
+                    juce::Justification::centredLeft, false);
+        const auto zonas = zonasInspector();
+        auto barra = [&g, &tema, pista] (juce::Rectangle<int> zona,
+                                         const char* etiqueta, float valor,
+                                         const juce::String& texto)
+        {
+            g.setColour (tema.textoSuave);
+            g.setFont (juce::FontOptions (fuente (13.0f), juce::Font::bold));
+            g.drawText (etiqueta, zona.translated (0, -30).withHeight (26),
+                        juce::Justification::centredLeft, false);
+            g.setColour (tema.fondo);
+            g.fillRoundedRectangle (zona.toFloat(), 8.0f);
+            g.setColour (pista->color);
+            g.fillRoundedRectangle (
+                zona.withWidth ((int) (zona.getWidth()
+                                       * juce::jlimit (0.0f, 1.0f, valor))).toFloat(),
+                8.0f);
+            g.setColour (tema.texto);
+            g.setFont (juce::FontOptions (fuente (13.0f), juce::Font::bold));
+            g.drawText (texto, zona, juce::Justification::centred, false);
+        };
+        barra (zonas[0], "Volumen", pista->volumen,
+               juce::String ((int) (pista->volumen * 100.0f)) + "%");
+        barra (zonas[1], "Panoramico L - R", pista->panoramico,
+               pista->panoramico < 0.45f ? "L"
+               : pista->panoramico > 0.55f ? "R" : "Centro");
+        g.setColour (pista->silencio ? juce::Colour (0xffe53935) : tema.fondo);
+        g.fillRoundedRectangle (zonas[2].toFloat(), 8.0f);
+        g.setColour (pista->solo ? juce::Colour (0xfff2a541) : tema.fondo);
+        g.fillRoundedRectangle (zonas[3].toFloat(), 8.0f);
+        g.setColour (tema.texto);
+        g.setFont (juce::FontOptions (fuente (14.0f), juce::Font::bold));
+        g.drawText ("Silenciar", zonas[2], juce::Justification::centred, false);
+        g.drawText ("Solo", zonas[3], juce::Justification::centred, false);
+        auto resto = interior.withTop (zonas[3].getBottom() + 18);
+        g.setColour (tema.textoSuave);
+        g.setFont (juce::FontOptions (fuente (13.0f), juce::Font::bold));
+        g.drawText ("Efecto asignado", resto.removeFromTop (24),
+                    juce::Justification::centredLeft, false);
+        auto cajaEfecto = resto.removeFromTop (40);
+        g.setColour (tema.fondo);
+        g.fillRoundedRectangle (cajaEfecto.toFloat(), 8.0f);
+        g.setColour (pista->color);
+        g.drawRoundedRectangle (cajaEfecto.toFloat(), 8.0f, 1.4f);
+        g.setColour (tema.texto);
+        g.setFont (juce::FontOptions (fuente (14.0f)));
+        g.drawText (pista->efecto.isEmpty() ? "Sin efecto (arrastra de la carpeta)"
+                                            : pista->efecto,
+                    cajaEfecto.reduced (8, 0), juce::Justification::centredLeft, false);
+        g.setColour (tema.textoSuave);
+        g.setFont (juce::FontOptions (fuente (13.0f)));
+        g.drawText ("Entrada " + juce::String (pista->entrada + 1)
+                        + "  -  Grupo "
+                        + (pista->grupo == 1 ? "A" : pista->grupo == 2 ? "B" : "-")
+                        + (pista->faseInvertida ? "  -  Fase inv." : ""),
+                    resto.removeFromTop (28), juce::Justification::centredLeft, false);
+        g.drawText ("Toca una pista al centro para verla aqui.",
+                    resto.removeFromTop (40), juce::Justification::topLeft, true);
+    }
+
+    // Carpeta derecha estilo Cakewalk: pestanas Efectos/Instrumentos/VST3.
+    std::array<juce::Rectangle<int>, 3> pestanasCarpeta() const
+    {
+        auto fila = areaCarpeta.reduced (10, 10).removeFromTop (36);
+        const int ancho = fila.getWidth() / 3;
+        return { fila.removeFromLeft (ancho).reduced (2, 2),
+                 fila.removeFromLeft (ancho).reduced (2, 2),
+                 fila.reduced (2, 2) };
+    }
+
+    std::vector<ItemExplorador> itemsCarpeta() const
+    {
+        juce::StringArray nombres;
+        if (pestanaCarpeta == 0)
+            nombres = { "Reverberacion", "Delay", "EQ", "Compresor",
+                        "Chorus", "Distorsion", "Jzare Pack",
+                        "Jzare VST Granular" };
+        else if (pestanaCarpeta == 1)
+            nombres = { "Piano", "Guitarra", "Bajo", "Cuerdas",
+                        "Sintetizador", "Bateria" };
+        else
+        {
+            nombres = { "Jzare Pack", "Jzare VST Granular" };
+            for (const auto& tipo : listaPlugins.getTypes())
+                nombres.add (tipo.name);
+        }
+        std::vector<ItemExplorador> items;
+        auto lista = areaCarpeta.reduced (10, 10);
+        lista.removeFromTop (36 + 8);
+        for (const auto& nombre : nombres)
+        {
+            if (lista.getHeight() < 34)
+                break;
+            items.push_back ({ nombre, lista.removeFromTop (34).reduced (2, 2) });
+        }
+        return items;
+    }
+
+    void pintarCarpeta (juce::Graphics& g, const jzare::Tema& tema)
+    {
+        if (areaCarpeta.isEmpty())
+            return;
+        g.setColour (tema.panel);
+        g.fillRoundedRectangle (areaCarpeta.toFloat(), 12.0f);
+        g.setColour (tema.acento);
+        g.drawRoundedRectangle (areaCarpeta.toFloat(), 12.0f, 1.6f);
+        const char* titulos[] = { "Efectos", "Instrumentos", "VST3" };
+        const auto pestanas = pestanasCarpeta();
+        for (int i = 0; i < 3; ++i)
+        {
+            g.setColour (i == pestanaCarpeta ? tema.acento : tema.fondo);
+            g.fillRoundedRectangle (pestanas[(size_t) i].toFloat(), 8.0f);
+            g.setColour (i == pestanaCarpeta ? juce::Colours::white : tema.texto);
+            g.setFont (juce::FontOptions (fuente (13.0f), juce::Font::bold));
+            g.drawText (titulos[i], pestanas[(size_t) i],
+                        juce::Justification::centred, false);
+        }
+        for (const auto& item : itemsCarpeta())
+        {
+            g.setColour (tema.fondo);
+            g.fillRoundedRectangle (item.caja.toFloat(), 7.0f);
+            g.setColour (tema.texto);
+            g.setFont (juce::FontOptions (fuente (14.0f)));
+            g.drawText (item.nombre, item.caja.reduced (10, 0),
+                        juce::Justification::centredLeft, false);
+        }
+        g.setColour (tema.textoSuave);
+        g.setFont (juce::FontOptions (fuente (12.0f)));
+        g.drawText ("Carpeta Jzare: arrastra a una pista",
+                    areaCarpeta.reduced (10, 8).removeFromBottom (22),
+                    juce::Justification::centredLeft, false);
+    }
+
     void pintarExplorador (juce::Graphics& g, const jzare::Tema& tema)
     {
         const auto panel = areaExplorador();
@@ -3595,7 +4001,9 @@ private:
         g.drawRoundedRectangle (areaAutomatizacion.toFloat(), 10.0f, 1.4f);
         g.setColour (tema.textoSuave);
         g.setFont (juce::FontOptions (fuente (13.0f)));
-        g.drawText ("Automatizacion (arrastra, doble clic agrega, clic derecho borra)",
+        g.drawText (esVistaCakewalk()
+                        ? "Consola Jzare - Automatizacion (arrastra, doble clic agrega, clic derecho borra)"
+                        : "Automatizacion (arrastra, doble clic agrega, clic derecho borra)",
                     areaAutomatizacion.withHeight (20).translated (10, 2),
                     juce::Justification::centredLeft, false);
         auto lienzo = lienzoAutomatizacion();
@@ -3829,7 +4237,8 @@ private:
 
     juce::Rectangle<int> areaSuperior, areaPrincipal, areaAutomatizacion,
                          areaMaster, areaEstado, areaExploradorRect,
-                         areaPanelPluginsRect;
+                         areaPanelPluginsRect, areaInspector, areaCarpeta;
+    int pestanaCarpeta = 0; // 0 Efectos, 1 Instrumentos, 2 VST3
 
     juce::Label titulo, etiquetaTempo, etiquetaPosicion, etiquetaMaster,
                 etiquetaPlugin;
