@@ -1,5 +1,6 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_devices/juce_audio_devices.h>
+#include <juce_audio_processors/juce_audio_processors.h>
 
 #include "JzareTheme.h"
 
@@ -58,6 +59,7 @@ public:
 
     ~MainComponent() override
     {
+        quitarPlugin();
         dispositivos.removeAudioCallback (this);
         dispositivos.closeAudioDevice();
     }
@@ -70,6 +72,19 @@ public:
 
         pintarBarraSuperior (g, tema);
         pintarAreaPrincipal (g, tema);
+        if (panelPluginsVisible)
+        {
+            g.setColour (tema.panel);
+            auto panel = areaPrincipal.reduced (24, 18);
+            g.fillRoundedRectangle (panel.toFloat(), 14.0f);
+            g.setColour (tema.acento);
+            g.drawRoundedRectangle (panel.toFloat(), 14.0f, 2.0f);
+            g.setColour (tema.texto);
+            g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+            g.drawText ("Plugins VST3 - instalar y cargar",
+                        panel.withHeight (34).translated (14, 4),
+                        juce::Justification::centredLeft, false);
+        }
         pintarAutomatizacion (g, tema);
         pintarMaster (g, tema);
 
@@ -109,6 +124,20 @@ public:
         etiquetaTempo.setBounds (filaTransporte.removeFromLeft (90));
         sliderTempo.setBounds (filaTransporte.removeFromLeft (220).reduced (3, 6));
         etiquetaPosicion.setBounds (filaTransporte.removeFromLeft (130));
+        botonPlugins.setBounds (filaTransporte.removeFromLeft (150).reduced (3, 3));
+
+        if (panelPluginsVisible)
+        {
+            auto panel = areaPrincipal.reduced (24, 18);
+            panel.removeFromTop (34);
+            botonEscanear.setBounds (panel.removeFromTop (44).removeFromLeft (260).reduced (3, 3));
+            botonCarpeta.setBounds (panel.removeFromTop (44).removeFromLeft (260).reduced (3, 3));
+            selectorPlugin.setBounds (panel.removeFromTop (44).removeFromLeft (520).reduced (3, 3));
+            auto fila = panel.removeFromTop (48);
+            botonCargarPlugin.setBounds (fila.removeFromLeft (200).reduced (3, 3));
+            botonQuitarPlugin.setBounds (fila.removeFromLeft (200).reduced (3, 3));
+            etiquetaPlugin.setBounds (panel.removeFromTop (60).reduced (4, 4));
+        }
 
         // Barra del master.
         auto m = areaMaster.reduced (10, 8);
@@ -315,14 +344,186 @@ private:
         };
         addAndMakeVisible (sliderMaster);
 
+        botonPlugins.setButtonText ("Plugins VST3");
+        botonPlugins.setClickingTogglesState (true);
+        botonPlugins.onClick = [this]
+        {
+            panelPluginsVisible = botonPlugins.getToggleState();
+            actualizarVisibilidad();
+            resized();
+            repaint();
+        };
+        addAndMakeVisible (botonPlugins);
+
+        botonEscanear.setButtonText ("Escanear plugins VST3");
+        botonEscanear.onClick = [this] { escanearPlugins ({}); };
+        addAndMakeVisible (botonEscanear);
+
+        botonCarpeta.setButtonText ("Agregar carpeta...");
+        botonCarpeta.onClick = [this]
+        {
+            selectorCarpeta = std::make_unique<juce::FileChooser> (
+                "Carpeta de plugins VST3", juce::File(),
+                "*", true);
+            selectorCarpeta->launchAsync (
+                juce::FileBrowserComponent::openMode
+                    | juce::FileBrowserComponent::canSelectDirectories,
+                [this] (const juce::FileChooser& fc)
+                {
+                    const auto carpeta = fc.getResult();
+                    if (carpeta.isDirectory())
+                        escanearPlugins (juce::FileSearchPath (carpeta.getFullPathName()));
+                });
+        };
+        addAndMakeVisible (botonCarpeta);
+
+        selectorPlugin.setTextWhenNothingSelected ("Sin plugins escaneados todavia");
+        addAndMakeVisible (selectorPlugin);
+
+        botonCargarPlugin.setButtonText ("Cargar plugin");
+        botonCargarPlugin.onClick = [this] { cargarPluginSeleccionado(); };
+        addAndMakeVisible (botonCargarPlugin);
+
+        botonQuitarPlugin.setButtonText ("Quitar plugin");
+        botonQuitarPlugin.onClick = [this] { quitarPlugin(); };
+        addAndMakeVisible (botonQuitarPlugin);
+
+        etiquetaPlugin.setText ("Instala plugins VST3 en tu PC y escanealos aqui. "
+                                "Jzare Pack y Jzare VST Granular incluidos en la descarga.",
+                                juce::dontSendNotification);
+        etiquetaPlugin.setFont (juce::FontOptions (14.0f));
+        addAndMakeVisible (etiquetaPlugin);
+
+        gestorFormatos.addDefaultFormats();
         actualizarVisibilidad();
     }
+
+    //==================================================================
+    // Anfitrion VST3 real: escaneo con proteccion anti-cuelgues,
+    // carga, ventana del plugin y audio procesado por el plugin.
+    void escanearPlugins (juce::FileSearchPath rutasExtra)
+    {
+        juce::AudioPluginFormat* formatoVST3 = nullptr;
+        for (int i = 0; i < gestorFormatos.getNumFormats(); ++i)
+            if (gestorFormatos.getFormat (i)->getName() == "VST3")
+                formatoVST3 = gestorFormatos.getFormat (i);
+        if (formatoVST3 == nullptr)
+        {
+            etiquetaPlugin.setText ("Este sistema no trae anfitrion VST3.",
+                                    juce::dontSendNotification);
+            return;
+        }
+        auto rutas = formatoVST3->getDefaultLocationsToSearch();
+        rutas.addPath (rutasExtra);
+        const auto pedal = juce::File::getSpecialLocation (
+                               juce::File::userApplicationDataDirectory)
+                               .getChildFile ("JzareDAW")
+                               .getChildFile ("escaneo-plugins.txt");
+        pedal.getParentDirectory().createDirectory();
+        juce::PluginDirectoryScanner escaner (listaPlugins, *formatoVST3,
+                                              rutas, true, pedal);
+        juce::String nombre;
+        int encontrados = 0;
+        while (escaner.scanNextFile (true, nombre))
+            ++encontrados;
+        selectorPlugin.clear (juce::dontSendNotification);
+        const auto tipos = listaPlugins.getTypes();
+        for (int i = 0; i < tipos.size(); ++i)
+            selectorPlugin.addItem (tipos[i].name + "  (" + tipos[i].manufacturerName + ")",
+                                    i + 1);
+        if (! tipos.isEmpty())
+            selectorPlugin.setSelectedId (1, juce::dontSendNotification);
+        etiquetaPlugin.setText (
+            juce::String (tipos.size()) + " plugins VST3 encontrados. "
+            "Elige uno y pulsa Cargar plugin.",
+            juce::dontSendNotification);
+        mensaje = "Escaneo de plugins terminado";
+        repaint();
+    }
+
+    void cargarPluginSeleccionado()
+    {
+        const int indice = selectorPlugin.getSelectedId() - 1;
+        const auto tipos = listaPlugins.getTypes();
+        if (! juce::isPositiveAndBelow (indice, tipos.size()))
+        {
+            etiquetaPlugin.setText ("Primero escanea y elige un plugin.",
+                                    juce::dontSendNotification);
+            return;
+        }
+        const auto descripcion = tipos[indice];
+        etiquetaPlugin.setText ("Cargando " + descripcion.name + "...",
+                                juce::dontSendNotification);
+        gestorFormatos.createPluginInstanceAsync (
+            descripcion, muestreoActual.load(), 512,
+            [this, descripcion] (std::unique_ptr<juce::AudioPluginInstance> instancia,
+                                 const juce::String& error)
+            {
+                if (instancia == nullptr)
+                {
+                    etiquetaPlugin.setText ("No se pudo cargar " + descripcion.name
+                                            + ": " + error,
+                                            juce::dontSendNotification);
+                    return;
+                }
+                quitarPlugin();
+                instancia->setPlayConfigDetails (2, 2, muestreoActual.load(), 512);
+                instancia->prepareToPlay (muestreoActual.load(), 512);
+                {
+                    const juce::ScopedLock bloqueo (candadoPlugin);
+                    pluginCargado = std::move (instancia);
+                }
+                etiquetaPlugin.setText ("Plugin cargado: " + descripcion.name
+                                        + ". El audio pasa por el plugin.",
+                                        juce::dontSendNotification);
+                if (auto* editor = pluginCargado->createEditorIfNeeded())
+                {
+                    ventanaPlugin = std::make_unique<VentanaPlugin> (descripcion.name);
+                    ventanaPlugin->setContentOwned (editor, true);
+                    ventanaPlugin->centreWithSize (editor->getWidth(),
+                                                   editor->getHeight());
+                    ventanaPlugin->setVisible (true);
+                }
+                repaint();
+            });
+    }
+
+    void quitarPlugin()
+    {
+        ventanaPlugin.reset();
+        const juce::ScopedLock bloqueo (candadoPlugin);
+        if (pluginCargado != nullptr)
+        {
+            pluginCargado->releaseResources();
+            pluginCargado.reset();
+            etiquetaPlugin.setText ("Plugin retirado.",
+                                    juce::dontSendNotification);
+        }
+    }
+
+    struct VentanaPlugin final : juce::DocumentWindow
+    {
+        explicit VentanaPlugin (const juce::String& nombre)
+            : DocumentWindow (nombre, juce::Colours::white,
+                              DocumentWindow::closeButton)
+        {
+            setUsingNativeTitleBar (true);
+            setResizable (true, true);
+        }
+        void closeButtonPressed() override { setVisible (false); }
+    };
 
     void actualizarVisibilidad()
     {
         botonVerticalHorizontal.setVisible (modo == Modo::ableton);
         for (auto* b : botonesFL)
             b->setVisible (modo == Modo::fl);
+        botonEscanear.setVisible (panelPluginsVisible);
+        botonCarpeta.setVisible (panelPluginsVisible);
+        selectorPlugin.setVisible (panelPluginsVisible);
+        botonCargarPlugin.setVisible (panelPluginsVisible);
+        botonQuitarPlugin.setVisible (panelPluginsVisible);
+        etiquetaPlugin.setVisible (panelPluginsVisible);
     }
 
     void aplicarTema()
@@ -346,6 +547,12 @@ private:
         pintarBoton (&botonPlay);
         pintarBoton (&botonGrabar);
         pintarBoton (&botonMetronomo);
+        pintarBoton (&botonPlugins);
+        pintarBoton (&botonEscanear);
+        pintarBoton (&botonCarpeta);
+        pintarBoton (&botonCargarPlugin);
+        pintarBoton (&botonQuitarPlugin);
+        etiquetaPlugin.setColour (juce::Label::textColourId, tema.texto);
         sliderTempo.setColour (juce::Slider::thumbColourId, tema.acento);
         sliderTempo.setColour (juce::Slider::trackColourId, tema.acento);
         sliderMaster.setColour (juce::Slider::thumbColourId, tema.acento);
@@ -786,10 +993,22 @@ private:
                 muestrasTocadas++;
             }
             senal *= gananciaMaster.load();
-            nivelMaster = juce::jmax (nivelMaster.load(), std::abs (senal));
             for (int c = 0; c < canales; ++c)
                 salida[c][i] = senal;
         }
+        // El plugin VST3 cargado procesa la mezcla, como en un DAW real.
+        const juce::ScopedTryLock bloqueo (candadoPlugin);
+        if (bloqueo.isLocked() && pluginCargado != nullptr)
+        {
+            juce::AudioBuffer<float> bufer (salida, canales, muestras);
+            juce::MidiBuffer midi;
+            pluginCargado->processBlock (bufer, midi);
+        }
+        float pico = 0.0f;
+        for (int c = 0; c < canales; ++c)
+            for (int i = 0; i < muestras; ++i)
+                pico = juce::jmax (pico, std::abs (salida[c][i]));
+        nivelMaster = juce::jmax (nivelMaster.load(), pico);
     }
 
     //==================================================================
@@ -798,7 +1017,7 @@ private:
     bool abletonVertical = true;
     int vistaFL = 0;
     int indiceTema = 0;
-    juce::String mensaje = "Jzare DAW 0.2.0 - listo";
+    juce::String mensaje = "Jzare DAW 0.3.0 - listo";
 
     std::atomic<bool> tocando { false };
     std::atomic<bool> grabando { false };
@@ -835,9 +1054,19 @@ private:
     juce::Rectangle<int> areaSuperior, areaPrincipal, areaAutomatizacion,
                          areaMaster, areaEstado;
 
-    juce::Label titulo, etiquetaTempo, etiquetaPosicion, etiquetaMaster;
-    juce::ComboBox selectorTema;
-    juce::TextButton botonVerticalHorizontal, botonPlay, botonGrabar, botonMetronomo;
+    juce::Label titulo, etiquetaTempo, etiquetaPosicion, etiquetaMaster,
+                etiquetaPlugin;
+    juce::ComboBox selectorTema, selectorPlugin;
+    juce::TextButton botonVerticalHorizontal, botonPlay, botonGrabar, botonMetronomo,
+                     botonPlugins, botonEscanear, botonCarpeta,
+                     botonCargarPlugin, botonQuitarPlugin;
+    bool panelPluginsVisible = false;
+    juce::AudioPluginFormatManager gestorFormatos;
+    juce::KnownPluginList listaPlugins;
+    std::unique_ptr<juce::AudioPluginInstance> pluginCargado;
+    std::unique_ptr<VentanaPlugin> ventanaPlugin;
+    std::unique_ptr<juce::FileChooser> selectorCarpeta;
+    juce::CriticalSection candadoPlugin;
     juce::Slider sliderTempo, sliderMaster;
     juce::OwnedArray<juce::TextButton> botonesMenu, botonesModo, botonesFL;
 
@@ -867,7 +1096,7 @@ class JzareDawApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "Jzare DAW"; }
-    const juce::String getApplicationVersion() override { return "0.2.0"; }
+    const juce::String getApplicationVersion() override { return "0.3.0"; }
 
     void initialise (const juce::String&) override
     {
