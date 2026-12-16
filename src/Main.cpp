@@ -619,7 +619,7 @@ private:
             const auto* nombre = menus[i];
             auto* b = new juce::TextButton (nombre);
             b->setTooltip (juce::String ("Menu ") + nombre);
-            b->onClick = [this, nombre] { mensaje = nombre; repaint(); };
+            b->onClick = [this, i, b] { mostrarMenuSuperior (i, b); };
             addAndMakeVisible (b);
             botonesMenu.add (b);
         }
@@ -986,6 +986,262 @@ private:
 
         crearControlesPlugins();
         actualizarVisibilidad();
+    }
+
+
+    // Menus desplegables estilo REAPER: clic en Archivo, Insertar, etc.
+    // abre la lista de opciones, conectadas a las funciones reales.
+    void mostrarMenuSuperior (int indiceMenu, juce::Component* boton)
+    {
+        juce::PopupMenu menu;
+        auto item = [&menu] (int id, const char* texto, bool activo = false,
+                             bool habilitado = true)
+        {
+            menu.addItem (id, texto, habilitado, activo);
+        };
+        auto separador = [&menu] { menu.addSeparator(); };
+
+        if (indiceMenu == 0)          // Archivo
+        {
+            item (1, "Nuevo proyecto (vacio)");
+            separador();
+            item (2, "Guardar version del proyecto");
+            item (3, "Exportar pistas WAV (stems)");
+            separador();
+            item (4, "Iniciar sesion / cuenta Jzare");
+            item (5, "Crear cuenta Jzare");
+            separador();
+            item (6, "Salir");
+        }
+        else if (indiceMenu == 1)     // Editar
+        {
+            item (1, "Deshacer (Ctrl+Z)", false, ! historialDeshacer.empty());
+            item (2, "Rehacer (Ctrl+Y)", false, ! historialRehacer.empty());
+            separador();
+            item (3, "Cuantizar notas");
+            item (4, "Renombrar pista seleccionada");
+        }
+        else if (indiceMenu == 2)     // Ver
+        {
+            const char* vistas[] = { "Cuadricula", "Arreglo", "Patrones",
+                                     "Piano Roll", "Mezclador" };
+            for (int i = 0; i < 5; ++i)
+                item (10 + i, vistas[i], (int) subvista == i);
+            separador();
+            item (20, "Explorador", exploradorVisible);
+            item (21, "Instrumentos / Efectos VST3", panelPluginsVisible);
+            item (22, "Segunda pantalla (mezclador)",
+                  ventanaSegunda != nullptr && ventanaSegunda->isVisible());
+            separador();
+            item (23, "Letra grande", botonLetra.getToggleState());
+        }
+        else if (indiceMenu == 3)     // Insertar
+        {
+            item (1, "Insertar pista de audio");
+            item (2, "Insertar pista MIDI");
+            separador();
+            item (3, "Insertar instrumento VST3");
+            item (4, "Insertar efecto VST3");
+            separador();
+            item (5, "Agregar pista");
+        }
+        else if (indiceMenu == 4)     // Pista
+        {
+            auto* pista = pistaActual();
+            item (1, "Agregar pista");
+            item (2, "Quitar pista seleccionada");
+            item (3, "Renombrar pista seleccionada");
+            separador();
+            item (4, "Silenciar pista", pista != nullptr && pista->silencio);
+            item (5, "Solo en pista", pista != nullptr && pista->solo);
+            item (6, "Efectos de la pista (VST3)");
+        }
+        else if (indiceMenu == 5)     // Opciones
+        {
+            juce::PopupMenu temas;
+            const char* nombresTema[] = { "Negro arena", "Turquesa", "Bosque",
+                "Oceano", "Atardecer", "Neon", "Dorado", "Minimalista",
+                "Estudio realista" };
+            for (int i = 0; i < 9; ++i)
+                temas.addItem (100 + i, nombresTema[i], true, indiceTema == i);
+            menu.addSubMenu ("Tema", temas);
+            separador();
+            item (1, "Ajustes de metronomo (compas y subdivision)");
+            item (2, "Audio E/S (interfaz, bufer, entradas)", panelEstudio == 2);
+            item (3, "Editor de audio", panelEstudio == 1);
+            item (4, "Proyecto y cuenta", panelEstudio == 3);
+        }
+        else if (indiceMenu == 6)     // Acciones
+        {
+            item (1, tocando ? "Parar" : "Reproducir");
+            item (2, "Grabar Audio", botonGrabarAudio.getToggleState());
+            item (3, "Grabar MIDI", botonGrabarMidi.getToggleState());
+            separador();
+            item (4, "Ajustes de metronomo");
+            item (5, "Escanear plugins VST3");
+        }
+        else                          // Ayuda
+        {
+            item (1, "Ayuda de esta vista");
+            item (2, "Tutorial rapido");
+            item (3, "Acerca de Jzare DAW");
+        }
+
+        juce::Component::SafePointer<MainComponent> seguro (this);
+        menu.showMenuAsync (
+            juce::PopupMenu::Options().withTargetComponent (boton),
+            [seguro, indiceMenu] (int elegido)
+            {
+                if (seguro != nullptr && elegido != 0)
+                    seguro->ejecutarOpcionMenu (indiceMenu, elegido);
+            });
+    }
+
+    void abrirPanelEstudio (int panel)
+    {
+        panelEstudio = panelEstudio == panel ? 0 : panel;
+        botonEditorAudio.setToggleState (panelEstudio == 1,
+                                         juce::dontSendNotification);
+        botonAudioES.setToggleState (panelEstudio == 2,
+                                     juce::dontSendNotification);
+        botonProyecto.setToggleState (panelEstudio == 3,
+                                      juce::dontSendNotification);
+        actualizarVisibilidad();
+        resized();
+        repaint();
+    }
+
+    void abrirPanelPlugins (int fuente)
+    {
+        fuentePlugin = fuente;
+        panelPluginsVisible = true;
+        botonPlugins.setToggleState (true, juce::dontSendNotification);
+        actualizarVisibilidad();
+        resized();
+        repaint();
+    }
+
+    void ejecutarOpcionMenu (int indiceMenu, int elegido)
+    {
+        if (indiceMenu == 0)          // Archivo
+        {
+            if (elegido == 1) botonNuevoProyecto.triggerClick();
+            else if (elegido == 2) guardarVersion();
+            else if (elegido == 3) exportarPistas();
+            else if (elegido == 4 || elegido == 5)
+            {
+                if (panelEstudio != 3)
+                    abrirPanelEstudio (3);
+                mensaje = "Escribe tu correo y contrasena en el panel Proyecto";
+                repaint();
+            }
+            else if (elegido == 6)
+                juce::JUCEApplication::getInstance()->systemRequestedQuit();
+        }
+        else if (indiceMenu == 1)     // Editar
+        {
+            if (elegido == 1) deshacer();
+            else if (elegido == 2) rehacer();
+            else if (elegido == 3) cuantizar();
+            else if (elegido == 4) renombrarPista();
+        }
+        else if (indiceMenu == 2)     // Ver
+        {
+            if (elegido >= 10 && elegido < 15)
+            {
+                subvista = (Subvista) (elegido - 10);
+                botonesSubvista[elegido - 10]->setToggleState (
+                    true, juce::dontSendNotification);
+                actualizarVisibilidad();
+                resized();
+                repaint();
+            }
+            else if (elegido == 20) botonExplorador.triggerClick();
+            else if (elegido == 21) botonPlugins.triggerClick();
+            else if (elegido == 22) abrirSegundaPantalla();
+            else if (elegido == 23) botonLetra.triggerClick();
+        }
+        else if (indiceMenu == 3)     // Insertar
+        {
+            if (elegido == 1 || elegido == 2 || elegido == 5)
+            {
+                if (pistas.size() < 16)
+                {
+                    pistas.push_back (crearPista ((int) pistas.size()));
+                    if (elegido != 5)
+                        pistas.back().nombre =
+                            (elegido == 1 ? "Audio " : "MIDI ")
+                            + juce::String ((int) pistas.size());
+                    pistaSeleccionada = (int) pistas.size() - 1;
+                    mensaje = "Pista insertada: " + pistas.back().nombre;
+                }
+                else
+                    mensaje = "Maximo 16 pistas en esta etapa";
+                resized();
+                repaint();
+            }
+            else if (elegido == 3) abrirPanelPlugins (0);
+            else if (elegido == 4) abrirPanelPlugins (1);
+        }
+        else if (indiceMenu == 4)     // Pista
+        {
+            if (elegido == 1) botonAgregarPista.triggerClick();
+            else if (elegido == 2) botonEliminarPista.triggerClick();
+            else if (elegido == 3) renombrarPista();
+            else if (elegido == 6) abrirPanelPlugins (1);
+            else if (auto* pista = pistaActual())
+            {
+                if (elegido == 4) pista->silencio = ! pista->silencio;
+                if (elegido == 5) pista->solo = ! pista->solo;
+                repaint();
+            }
+        }
+        else if (indiceMenu == 5)     // Opciones
+        {
+            if (elegido >= 100 && elegido < 109)
+            {
+                indiceTema = elegido - 100;
+                selectorTema.setSelectedId (indiceTema + 1,
+                                            juce::dontSendNotification);
+                aplicarTema();
+                repaint();
+            }
+            else if (elegido == 1) mostrarAjustesMetronomo();
+            else if (elegido == 2) abrirPanelEstudio (2);
+            else if (elegido == 3) abrirPanelEstudio (1);
+            else if (elegido == 4) abrirPanelEstudio (3);
+        }
+        else if (indiceMenu == 6)     // Acciones
+        {
+            if (elegido == 1) botonPlay.triggerClick();
+            else if (elegido == 2) botonGrabarAudio.triggerClick();
+            else if (elegido == 3) botonGrabarMidi.triggerClick();
+            else if (elegido == 4) mostrarAjustesMetronomo();
+            else if (elegido == 5)
+            {
+                abrirPanelPlugins (fuentePlugin);
+                escanearPlugins ({});
+            }
+        }
+        else                          // Ayuda
+        {
+            if (elegido == 1) mostrarAyuda();
+            else
+                juce::NativeMessageBox::showMessageBoxAsync (
+                    juce::MessageBoxIconType::InfoIcon,
+                    elegido == 2 ? "Tutorial rapido de Jzare DAW"
+                                 : "Acerca de Jzare DAW",
+                    elegido == 2
+                        ? "1. Elige modo Principiante o Avanzado.\n"
+                          "2. Toca clips o dibuja notas en Piano Roll.\n"
+                          "3. Graba Audio o MIDI y ajusta el tempo.\n"
+                          "4. Carga tus VST3 en Instrumentos / Efectos.\n"
+                          "5. Guarda tu version en Archivo."
+                        : "Jzare DAW 0.5.0\n"
+                          "Produce en Windows con tus plugins VST3 y "
+                          "sincroniza con Jzare App y Jzare Web usando "
+                          "la misma cuenta.");
+        }
     }
 
     void mostrarAyuda()
