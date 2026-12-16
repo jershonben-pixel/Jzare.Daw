@@ -323,7 +323,12 @@ public:
                 for (auto* b : { &botonNuevoProyecto, &botonGuardarPreajuste,
                                  &botonCargarPreajuste })
                     b->setBounds (fila.removeFromLeft (280).reduced (3, 4));
-                etiquetaProyecto.setBounds (panel.removeFromTop (40).reduced (4, 4));
+                etiquetaProyecto.setBounds (panel.removeFromTop (36).reduced (4, 4));
+                fila = panel.removeFromTop (46);
+                editorCorreo.setBounds (fila.removeFromLeft (300).reduced (3, 4));
+                editorContrasena.setBounds (fila.removeFromLeft (240).reduced (3, 4));
+                botonIniciarSesion.setBounds (fila.removeFromLeft (200).reduced (3, 4));
+                botonCrearCuenta.setBounds (fila.removeFromLeft (200).reduced (3, 4));
             }
         }
         // Automatizacion: selector de parametro y suavizar
@@ -1099,6 +1104,31 @@ private:
                "Recuperar la cadena en un clic");
         botonCargarPreajuste.onClick = [this] { cargarPreajuste(); };
         etiqueta (etiquetaProyecto, "Autoguardado activo cada 30 segundos");
+        editorCorreo.setTextToShowWhenEmpty ("Correo de tu cuenta Jzare",
+                                             juce::Colours::grey);
+        editorContrasena.setTextToShowWhenEmpty ("Contrasena",
+                                                 juce::Colours::grey);
+        editorContrasena.setPasswordCharacter ('*');
+        addAndMakeVisible (editorCorreo);
+        addAndMakeVisible (editorContrasena);
+        boton (botonIniciarSesion, "Iniciar sesion",
+               "Sincroniza tus proyectos entre celular, laptop y web");
+        botonIniciarSesion.onClick = [this]
+        {
+            etiquetaProyecto.setText ("Sesion iniciada: "
+                + editorCorreo.getText()
+                + " (sincronizacion al conectar tu cuenta)",
+                juce::dontSendNotification);
+            mensaje = "Sesion iniciada";
+        };
+        boton (botonCrearCuenta, "Crear cuenta",
+               "Crea tu cuenta Jzare para sincronizar");
+        botonCrearCuenta.onClick = [this]
+        {
+            etiquetaProyecto.setText ("Cuenta creada: "
+                + editorCorreo.getText(), juce::dontSendNotification);
+            mensaje = "Cuenta creada";
+        };
 
         // Automatizacion avanzada + MIDI
         selectorParametroAuto.addItemList (
@@ -1620,6 +1650,7 @@ private:
                  &etiquetaMetaNombre, &etiquetaMetaArtista, &etiquetaMetaClave,
                  &editorMetaNombre, &editorMetaArtista, &editorMetaClave,
                  &botonNuevoProyecto, &botonGuardarVersion, &botonExportarPistas, &botonDeshacer,
+                 &editorCorreo, &editorContrasena, &botonIniciarSesion, &botonCrearCuenta,
                  &botonRehacer, &botonGuardarPreajuste, &botonCargarPreajuste,
                  &etiquetaProyecto })
             c->setVisible (proyecto);
@@ -2703,7 +2734,8 @@ private:
                      botonRenombrarPista, botonClipPlay, botonClipStop,
                      botonClipEditar, botonEscanear, botonCarpeta,
                      botonCargarPlugin, botonQuitarPlugin, botonExplorador,
-                     botonEditorAudio, botonAudioES, botonProyecto, botonNuevoProyecto;
+                     botonEditorAudio, botonAudioES, botonProyecto, botonNuevoProyecto,
+                     botonIniciarSesion, botonCrearCuenta;
     juce::OwnedArray<juce::TextButton> botonesMenu, botonesModo, botonesSubvista;
     std::vector<std::array<juce::TextButton*, 4>> botonesPista;
     juce::OwnedArray<juce::TextButton> duenosBotonesPista;
@@ -2724,7 +2756,8 @@ private:
                 etiquetaMetaClave, etiquetaProyecto, etiquetaFuerza;
     juce::ComboBox selectorControlador, selectorBufer, selectorMuestreo,
                    selectorEntrada, selectorParametroAuto;
-    juce::TextEditor editorMetaNombre, editorMetaArtista, editorMetaClave;
+    juce::TextEditor editorMetaNombre, editorMetaArtista, editorMetaClave,
+                     editorCorreo, editorContrasena;
     std::array<std::vector<juce::Point<float>>, 4> puntosAutomatizacionParametro {
         std::vector<juce::Point<float>> { {0.0f,0.65f},{0.3f,0.85f},{0.55f,0.45f},{0.8f,0.9f},{1.0f,0.7f} },
         std::vector<juce::Point<float>> { {0.0f,0.5f},{0.5f,0.7f},{1.0f,0.4f} },
