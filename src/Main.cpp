@@ -1335,11 +1335,17 @@ private:
             auto cuerpo = "{\"email\":\"" + correo
                         + "\",\"password\":\"" + contrasena + "\"}";
             int codigo = 0;
-            auto respuesta = url.withPOSTData (cuerpo)
-                .readEntireTextStream (false, nullptr, nullptr,
+            juce::String respuesta;
+            auto opciones = juce::URL::InputStreamOptions (
+                    juce::URL::ParameterHandling::inPostData)
+                .withExtraHeaders (
                     "apikey: sb_publishable_GyYqA1mss95k-FCfkROhIg_Elwn8IR6\r\n"
-                    "Content-Type: application/json",
-                    15000, nullptr, &codigo);
+                    "Content-Type: application/json")
+                .withConnectionTimeoutMs (15000)
+                .withStatusCode (&codigo);
+            if (auto flujo = url.withPOSTData (cuerpo)
+                                  .createInputStream (opciones))
+                respuesta = flujo->readEntireStreamAsString();
             juce::MessageManager::callAsync ([this, correo, crear, codigo, respuesta]
             {
                 bool ok = codigo >= 200 && codigo < 300;
