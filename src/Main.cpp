@@ -320,8 +320,9 @@ public:
                                  &botonDeshacer, &botonRehacer })
                     b->setBounds (fila.removeFromLeft (210).reduced (3, 4));
                 fila = panel.removeFromTop (50);
-                for (auto* b : { &botonGuardarPreajuste, &botonCargarPreajuste })
-                    b->setBounds (fila.removeFromLeft (240).reduced (3, 4));
+                for (auto* b : { &botonNuevoProyecto, &botonGuardarPreajuste,
+                                 &botonCargarPreajuste })
+                    b->setBounds (fila.removeFromLeft (280).reduced (3, 4));
                 etiquetaProyecto.setBounds (panel.removeFromTop (40).reduced (4, 4));
             }
         }
@@ -1059,6 +1060,28 @@ private:
             addAndMakeVisible (editor);
         editorMetaNombre.setText (metaNombre, false);
         editorMetaClave.setText (metaClave, false);
+        boton (botonNuevoProyecto, "Nuevo proyecto (vacio)",
+               "Empieza sin nada; el de prueba solo sale la primera vez");
+        botonNuevoProyecto.onClick = [this]
+        {
+            registrarHistorial();
+            for (auto& pista : pistas)
+            {
+                pista.clips.fill (false);
+                pista.patron.fill (false);
+                pista.notas.clear();
+                pista.automatizacion.clear();
+                for (auto& curva : pista.automatizacionParametros)
+                    curva.clear();
+            }
+            metaNombre = "Proyecto nuevo";
+            editorMetaNombre.setText (metaNombre, false);
+            versionProyecto = 0;
+            etiquetaProyecto.setText ("Proyecto nuevo vacio, listo para crear",
+                                      juce::dontSendNotification);
+            mensaje = "Proyecto nuevo vacio";
+            repaint();
+        };
         boton (botonGuardarVersion, "Guardar version",
                "Proyecto_v01, v02, v03... con recuperacion");
         botonGuardarVersion.onClick = [this] { guardarVersion(); };
@@ -1596,7 +1619,7 @@ private:
         for (auto* c : std::initializer_list<juce::Component*> {
                  &etiquetaMetaNombre, &etiquetaMetaArtista, &etiquetaMetaClave,
                  &editorMetaNombre, &editorMetaArtista, &editorMetaClave,
-                 &botonGuardarVersion, &botonExportarPistas, &botonDeshacer,
+                 &botonNuevoProyecto, &botonGuardarVersion, &botonExportarPistas, &botonDeshacer,
                  &botonRehacer, &botonGuardarPreajuste, &botonCargarPreajuste,
                  &etiquetaProyecto })
             c->setVisible (proyecto);
@@ -1656,7 +1679,7 @@ private:
         pintarBoton (&botonQuitarPlugin);
         for (auto* b : { &botonNormalizar, &botonReversa, &botonFase,
                          &botonSnap, &botonTransitorios, &botonMonitoreo,
-                         &botonGuardarVersion, &botonExportarPistas,
+                         &botonNuevoProyecto, &botonGuardarVersion, &botonExportarPistas,
                          &botonDeshacer, &botonRehacer, &botonGuardarPreajuste,
                          &botonCargarPreajuste, &botonSuavizar, &botonCuantizar })
             pintarBoton (b);
@@ -2680,7 +2703,7 @@ private:
                      botonRenombrarPista, botonClipPlay, botonClipStop,
                      botonClipEditar, botonEscanear, botonCarpeta,
                      botonCargarPlugin, botonQuitarPlugin, botonExplorador,
-                     botonEditorAudio, botonAudioES, botonProyecto;
+                     botonEditorAudio, botonAudioES, botonProyecto, botonNuevoProyecto;
     juce::OwnedArray<juce::TextButton> botonesMenu, botonesModo, botonesSubvista;
     std::vector<std::array<juce::TextButton*, 4>> botonesPista;
     juce::OwnedArray<juce::TextButton> duenosBotonesPista;
