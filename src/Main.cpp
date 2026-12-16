@@ -56,6 +56,9 @@ struct Pista
     std::array<bool, 16> patron {};
     bool silencio = false;
     bool solo = false;
+    bool armada = false;          // armar grabacion (circulo rojo)
+    std::array<bool, 6> clipsDesactivados {};
+    std::array<juce::String, 6> nombresClip;
     float volumen = 0.8f;
     float panoramico = 0.5f;
     juce::String efecto;
@@ -323,15 +326,18 @@ public:
             botonExplorador.setBounds (filaSubvistas.removeFromRight (116).reduced (3, 3));
             botonPlugins.setBounds (filaSubvistas.removeFromRight (142).reduced (3, 3));
             // Transporte al centro con tiempo grande.
-            const int anchoTransporte = 88 + 122 + 112 + 132 + 92 + 110 + 150;
+            const int anchoTransporte = 92 + 88 + 88 + 104 + 132 + 92 + 110 + 210;
             auto centro = filaTransporte.withSizeKeepingCentre (anchoTransporte,
                                                                 filaTransporte.getHeight());
+            botonAtras.setBounds (centro.removeFromLeft (92).reduced (3, 3));
             botonPlay.setBounds (centro.removeFromLeft (88).reduced (3, 3));
-            botonGrabarAudio.setBounds (centro.removeFromLeft (122).reduced (3, 3));
-            botonGrabarMidi.setBounds (centro.removeFromLeft (112).reduced (3, 3));
+            botonParar.setBounds (centro.removeFromLeft (88).reduced (3, 3));
+            botonGrabar.setBounds (centro.removeFromLeft (104).reduced (3, 3));
             botonMetronomo.setBounds (centro.removeFromLeft (132).reduced (3, 3));
+            botonGrabarAudio.setBounds (filaTransporte.removeFromLeft (122).reduced (3, 3));
+            botonGrabarMidi.setBounds (filaTransporte.removeFromLeft (112).reduced (3, 3));
             etiquetaPosicion.setFont (juce::FontOptions (28.0f, juce::Font::bold));
-            etiquetaPosicion.setBounds (centro.removeFromLeft (150));
+            etiquetaPosicion.setBounds (centro.removeFromLeft (210));
             etiquetaTempo.setFont (juce::FontOptions (20.0f, juce::Font::bold));
             etiquetaTempo.setBounds (centro.removeFromLeft (92));
             sliderTempo.setBounds (centro.removeFromLeft (110).reduced (3, 6));
@@ -340,19 +346,25 @@ public:
         {
             etiquetaPosicion.setFont (juce::FontOptions (19.0f, juce::Font::bold));
             etiquetaTempo.setFont (juce::FontOptions (17.0f, juce::Font::bold));
-            botonPlay.setBounds (filaTransporte.removeFromLeft (88).reduced (3, 3));
+            const int anchoTransporte = 92 + 88 + 88 + 104 + 132 + 82 + 104 + 180;
+            auto centro = filaTransporte.withSizeKeepingCentre (anchoTransporte,
+                                                                filaTransporte.getHeight());
+            botonAtras.setBounds (centro.removeFromLeft (92).reduced (3, 3));
+            botonPlay.setBounds (centro.removeFromLeft (88).reduced (3, 3));
+            botonParar.setBounds (centro.removeFromLeft (88).reduced (3, 3));
+            botonGrabar.setBounds (centro.removeFromLeft (104).reduced (3, 3));
+            botonMetronomo.setBounds (centro.removeFromLeft (132).reduced (3, 3));
+            etiquetaTempo.setBounds (centro.removeFromLeft (82));
+            sliderTempo.setBounds (centro.removeFromLeft (104).reduced (3, 6));
+            etiquetaPosicion.setBounds (centro.removeFromLeft (180));
             botonGrabarAudio.setBounds (filaTransporte.removeFromLeft (122).reduced (3, 3));
             botonGrabarMidi.setBounds (filaTransporte.removeFromLeft (112).reduced (3, 3));
-            botonMetronomo.setBounds (filaTransporte.removeFromLeft (132).reduced (3, 3));
-            etiquetaTempo.setBounds (filaTransporte.removeFromLeft (82));
-            sliderTempo.setBounds (filaTransporte.removeFromLeft (104).reduced (3, 6));
-            etiquetaPosicion.setBounds (filaTransporte.removeFromLeft (104));
-            botonPlugins.setBounds (filaTransporte.removeFromLeft (150).reduced (3, 3));
-            botonExplorador.setBounds (filaTransporte.removeFromLeft (124).reduced (3, 3));
-            botonEditorAudio.setBounds (filaTransporte.removeFromLeft (96).reduced (3, 3));
-            botonAudioES.setBounds (filaTransporte.removeFromLeft (96).reduced (3, 3));
-            botonProyecto.setBounds (filaTransporte.removeFromLeft (104).reduced (3, 3));
-            botonSegundaPantalla.setBounds (filaTransporte.removeFromLeft (128).reduced (3, 3));
+            botonSegundaPantalla.setBounds (filaTransporte.removeFromRight (128).reduced (3, 3));
+            botonProyecto.setBounds (filaTransporte.removeFromRight (104).reduced (3, 3));
+            botonAudioES.setBounds (filaTransporte.removeFromRight (96).reduced (3, 3));
+            botonEditorAudio.setBounds (filaTransporte.removeFromRight (96).reduced (3, 3));
+            botonExplorador.setBounds (filaTransporte.removeFromRight (124).reduced (3, 3));
+            botonPlugins.setBounds (filaTransporte.removeFromRight (150).reduced (3, 3));
         }
 
         auto m = areaMaster.reduced (10, 8);
@@ -405,9 +417,9 @@ public:
             const int altoFila = esVistaCakewalk()
                 ? juce::jmin (56, area.getHeight() / juce::jmax (1, (int) pistas.size()))
                 : area.getHeight() / juce::jmax (1, (int) pistas.size());
-            const int anchoCelda = (area.getWidth() - 96) / 6;
+            const int anchoCelda = (area.getWidth() - 168) / 6;
             auto celda = juce::Rectangle<int> (
-                area.getX() + 96 + clipSeleccionado.x * anchoCelda,
+                area.getX() + 168 + clipSeleccionado.x * anchoCelda,
                 area.getY() + clipSeleccionado.y * altoFila,
                 anchoCelda, altoFila).reduced (4, 6);
             auto zona = celda.removeFromBottom (34).reduced (2, 2);
@@ -584,6 +596,70 @@ public:
         }
         if (! areaPrincipal.contains (p))
             return;
+        // Cabeceras estilo Ableton: M, S, armar y Monitor por pista.
+        if (modo != Modo::principiante && panelEstudio == 0
+            && (subvista == Subvista::cuadricula
+                || subvista == Subvista::arreglo
+                || subvista == Subvista::patrones))
+        {
+            auto areaCab = areaPrincipal.reduced (16, 12);
+            areaCab.removeFromTop (26);
+            const int altoFilaCab = esVistaCakewalk()
+                ? juce::jmin (56, areaCab.getHeight()
+                    / juce::jmax (1, (int) pistas.size()))
+                : areaCab.getHeight() / juce::jmax (1, (int) pistas.size());
+            if (altoFilaCab > 0 && p.y >= areaCab.getY()
+                && p.x < areaCab.getX() + anchoCabeceraPista)
+            {
+                const int filaCab = (p.y - areaCab.getY()) / altoFilaCab;
+                if (juce::isPositiveAndBelow (filaCab, (int) pistas.size()))
+                {
+                    auto filaRect = areaCab.withY (areaCab.getY()
+                                                   + filaCab * altoFilaCab)
+                                           .withHeight (altoFilaCab);
+                    filaRect.removeFromLeft (6);
+                    const auto zonas = botonesCabecera (
+                        filaRect.withTrimmedLeft (-6));
+                    auto& pistaCab = pistas[(size_t) filaCab];
+                    pistaSeleccionada = filaCab;
+                    if (zonas[0].contains (p))
+                        pistaCab.silencio = ! pistaCab.silencio;
+                    else if (zonas[1].contains (p))
+                        pistaCab.solo = ! pistaCab.solo;
+                    else if (zonas[2].contains (p))
+                    {
+                        pistaCab.armada = ! pistaCab.armada;
+                        mensaje = pistaCab.armada
+                            ? pistaCab.nombre + " armada para grabar"
+                            : pistaCab.nombre + " desarmada";
+                    }
+                    else if (zonas[3].contains (p))
+                    {
+                        pistaCab.monitoreo = ! pistaCab.monitoreo;
+                        mensaje = juce::String ("Monitoreo ")
+                            + (pistaCab.monitoreo ? "activado en "
+                                                   : "desactivado en ")
+                            + pistaCab.nombre;
+                    }
+                    repaint();
+                    return;
+                }
+            }
+        }
+        // Clic derecho sobre un clip: menu contextual estilo Ableton.
+        if (e.mods.isRightButtonDown() && modo != Modo::principiante
+            && subvista == Subvista::cuadricula)
+        {
+            const auto celda = celdaCuadricula (p);
+            if (celda.x >= 0)
+            {
+                clipSeleccionado = celda;
+                pistaSeleccionada = celda.y;
+                mostrarMenuClip (celda);
+                repaint();
+                return;
+            }
+        }
         // Cakewalk: tocar la cabecera de una pista la selecciona
         // (y se ve en el inspector); en Arreglo, tocar la fila tambien.
         if (esVistaCakewalk())
@@ -597,7 +673,7 @@ public:
                 const int fila = (p.y - area.getY()) / altoFila;
                 if (juce::isPositiveAndBelow (fila, (int) pistas.size())
                     && (subvista == Subvista::arreglo
-                        || p.x < area.getX() + 96))
+                        || p.x < area.getX() + anchoCabeceraPista))
                 {
                     pistaSeleccionada = fila;
                     repaint();
@@ -878,17 +954,62 @@ private:
         }
         botonesSubvista[0]->setToggleState (true, juce::dontSendNotification);
 
+        botonAtras.setButtonText (juce::String::fromUTF8 ("\u23ee Atras"));
+        botonAtras.setTooltip ("Volver al inicio del proyecto");
+        botonAtras.onClick = [this]
+        {
+            muestrasTocadas = 0;
+            mensaje = "Al inicio";
+            repaint();
+        };
+        addAndMakeVisible (botonAtras);
+
         botonPlay.setButtonText (juce::String::fromUTF8 ("\u25b6 Play"));
-        botonPlay.setTooltip ("Reproducir o detener el proyecto");
+        botonPlay.setTooltip ("Reproducir el proyecto");
         botonPlay.onClick = [this]
         {
-            tocando = ! tocando;
-            if (! tocando)
-                muestrasTocadas = 0;
-            botonPlay.setButtonText (juce::String::fromUTF8 (tocando ? "\u25a0 Parar" : "\u25b6 Play"));
+            tocando = true;
+            mensaje = "Reproduciendo";
             repaint();
         };
         addAndMakeVisible (botonPlay);
+
+        botonParar.setButtonText (juce::String::fromUTF8 ("\u25a0 Parar"));
+        botonParar.setTooltip ("Parar y volver al inicio");
+        botonParar.onClick = [this]
+        {
+            tocando = false;
+            grabando = false;
+            botonGrabar.setToggleState (false, juce::dontSendNotification);
+            muestrasTocadas = 0;
+            mensaje = "Parado";
+            repaint();
+        };
+        addAndMakeVisible (botonParar);
+
+        botonGrabar.setButtonText (juce::String::fromUTF8 ("\u25cf Grabar"));
+        botonGrabar.setTooltip ("Grabar en la pista armada (circulo rojo en su cabecera)");
+        botonGrabar.setClickingTogglesState (true);
+        botonGrabar.onClick = [this]
+        {
+            const bool algunaArmada = std::any_of (pistas.begin(), pistas.end(),
+                [] (const Pista& pista) { return pista.armada; });
+            if (! algunaArmada)
+            {
+                botonGrabar.setToggleState (false, juce::dontSendNotification);
+                mensaje = "Primero arma una pista con su circulo rojo";
+            }
+            else
+            {
+                grabando = botonGrabar.getToggleState();
+                if (grabando)
+                    tocando = true;
+                mensaje = grabando ? "Grabando en la pista armada..."
+                                   : "Grabacion detenida";
+            }
+            repaint();
+        };
+        addAndMakeVisible (botonGrabar);
 
         botonGrabarAudio.setButtonText (juce::String::fromUTF8 ("\u25cf Grabar Audio"));
         botonGrabarAudio.setTooltip ("Grabar voz o instrumento con el microfono");
@@ -1345,7 +1466,7 @@ private:
         }
         else if (indiceMenu == 6)     // Acciones
         {
-            if (elegido == 1) botonPlay.triggerClick();
+            if (elegido == 1) (tocando ? botonParar : botonPlay).triggerClick();
             else if (elegido == 2) botonGrabarAudio.triggerClick();
             else if (elegido == 3) botonGrabarMidi.triggerClick();
             else if (elegido == 4) mostrarAjustesMetronomo();
@@ -1426,6 +1547,192 @@ private:
                 }
                 delete ventana;
                 repaint();
+            }), false);
+    }
+
+
+    // Menu contextual de clip estilo Ableton (distribucion), en espanol.
+    void mostrarMenuClip (juce::Point<int> celda)
+    {
+        if (! juce::isPositiveAndBelow (celda.y, (int) pistas.size())
+            || ! juce::isPositiveAndBelow (celda.x, 6))
+            return;
+        const bool activo = pistas[(size_t) celda.y].clips[(size_t) celda.x];
+        const bool desactivado =
+            pistas[(size_t) celda.y].clipsDesactivados[(size_t) celda.x];
+        juce::PopupMenu menu;
+        menu.addItem (1, "Cortar", activo);
+        menu.addItem (2, "Copiar", activo);
+        menu.addItem (3, "Pegar", hayPortapapeles);
+        menu.addItem (4, "Duplicar", activo);
+        menu.addItem (5, "Eliminar", activo);
+        menu.addSeparator();
+        menu.addItem (6, "Renombrar", activo);
+        menu.addItem (7, desactivado ? "Activar clip" : "Desactivar clip",
+                      activo, desactivado);
+        menu.addItem (8, "Consolidar", activo);
+        menu.addSeparator();
+        menu.addItem (9, "Efectos de la pista");
+        menu.addItem (10, "Mostrar en explorador");
+        juce::Component::SafePointer<MainComponent> seguro (this);
+        menu.showMenuAsync (juce::PopupMenu::Options()
+                                .withTargetScreenArea (
+                                    juce::Rectangle<int> (
+                                        getScreenPosition().x + getMouseXYRelative().x,
+                                        getScreenPosition().y + getMouseXYRelative().y,
+                                        1, 1)),
+            [seguro, celda] (int elegido)
+            {
+                if (seguro != nullptr && elegido > 0)
+                    seguro->accionMenuClip (celda, elegido);
+            });
+    }
+
+    void accionMenuClip (juce::Point<int> celda, int elegido)
+    {
+        if (! juce::isPositiveAndBelow (celda.y, (int) pistas.size())
+            || ! juce::isPositiveAndBelow (celda.x, 6))
+            return;
+        auto& pista = pistas[(size_t) celda.y];
+        const size_t c = (size_t) celda.x;
+        auto copiarAlPortapapeles = [this, &pista, c]
+        {
+            portapapelesClip = pista.clips[c];
+            portapapelesDesactivado = pista.clipsDesactivados[c];
+            portapapelesNombre = pista.nombresClip[c];
+            hayPortapapeles = true;
+        };
+        switch (elegido)
+        {
+            case 1: // Cortar
+                copiarAlPortapapeles();
+                pista.clips[c] = false;
+                pista.clipsDesactivados[c] = false;
+                pista.nombresClip[c].clear();
+                mensaje = "Clip cortado";
+                break;
+            case 2: // Copiar
+                copiarAlPortapapeles();
+                mensaje = "Clip copiado";
+                break;
+            case 3: // Pegar
+                pista.clips[c] = portapapelesClip;
+                pista.clipsDesactivados[c] = portapapelesDesactivado;
+                pista.nombresClip[c] = portapapelesNombre;
+                mensaje = "Clip pegado";
+                break;
+            case 4: // Duplicar al siguiente hueco
+            {
+                int destino = -1;
+                for (int i = 1; i <= 6; ++i)
+                    if (! pista.clips[(size_t) ((celda.x + i) % 6)])
+                    { destino = (celda.x + i) % 6; break; }
+                if (destino >= 0)
+                {
+                    pista.clips[(size_t) destino] = true;
+                    pista.clipsDesactivados[(size_t) destino] =
+                        pista.clipsDesactivados[c];
+                    pista.nombresClip[(size_t) destino] =
+                        pista.nombresClip[c].isNotEmpty()
+                            ? pista.nombresClip[c] + " copia" : "Copia";
+                    clipSeleccionado = { destino, celda.y };
+                    mensaje = "Clip duplicado";
+                }
+                else
+                    mensaje = "No hay hueco libre para duplicar en esta pista";
+                break;
+            }
+            case 5: // Eliminar
+                pista.clips[c] = false;
+                pista.clipsDesactivados[c] = false;
+                pista.nombresClip[c].clear();
+                mensaje = "Clip eliminado";
+                break;
+            case 6: renombrarClip (celda); break;
+            case 7:
+                pista.clipsDesactivados[c] = ! pista.clipsDesactivados[c];
+                mensaje = pista.clipsDesactivados[c] ? "Clip desactivado"
+                                                     : "Clip activado";
+                break;
+            case 8: confirmarConsolidar (celda); break;
+            case 9: // Efectos de la pista: abre el panel VST3
+                if (! panelPluginsVisible)
+                    botonPlugins.triggerClick();
+                mensaje = "Efectos de " + pista.nombre;
+                break;
+            case 10: // Mostrar en explorador
+                if (! exploradorVisible)
+                    botonExplorador.triggerClick();
+                mensaje = "Explorador abierto";
+                break;
+            default: break;
+        }
+        registrarHistorial();
+        resized();
+        repaint();
+    }
+
+    void renombrarClip (juce::Point<int> celda)
+    {
+        if (! juce::isPositiveAndBelow (celda.y, (int) pistas.size()))
+            return;
+        auto* ventana = new juce::AlertWindow ("Renombrar clip",
+                                               "Nuevo nombre del clip:",
+                                               juce::MessageBoxIconType::NoIcon, this);
+        ventana->addTextEditor ("nombre",
+            pistas[(size_t) celda.y].nombresClip[(size_t) celda.x]);
+        ventana->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        ventana->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<MainComponent> seguro (this);
+        ventana->enterModalState (true,
+            juce::ModalCallbackFunction::create (
+                [seguro, ventana, celda] (int resultado)
+            {
+                if (seguro != nullptr && resultado == 1
+                    && juce::isPositiveAndBelow (celda.y,
+                                                 (int) seguro->pistas.size()))
+                {
+                    const auto nuevo =
+                        ventana->getTextEditorContents ("nombre").trim();
+                    seguro->pistas[(size_t) celda.y]
+                        .nombresClip[(size_t) celda.x] = nuevo;
+                    seguro->mensaje = "Clip renombrado: " + nuevo;
+                }
+                delete ventana;
+                if (seguro != nullptr)
+                    seguro->repaint();
+            }), false);
+    }
+
+    void confirmarConsolidar (juce::Point<int> celda)
+    {
+        auto* ventana = new juce::AlertWindow (
+            "Consolidar clip",
+            "Se une el clip en uno solo y queda activado. Continuar?",
+            juce::MessageBoxIconType::QuestionIcon, this);
+        ventana->addButton ("Consolidar", 1,
+                            juce::KeyPress (juce::KeyPress::returnKey));
+        ventana->addButton ("Cancelar", 0,
+                            juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<MainComponent> seguro (this);
+        ventana->enterModalState (true,
+            juce::ModalCallbackFunction::create (
+                [seguro, ventana, celda] (int resultado)
+            {
+                if (seguro != nullptr && resultado == 1
+                    && juce::isPositiveAndBelow (celda.y,
+                                                 (int) seguro->pistas.size()))
+                {
+                    auto& pista = seguro->pistas[(size_t) celda.y];
+                    pista.clips[(size_t) celda.x] = true;
+                    pista.clipsDesactivados[(size_t) celda.x] = false;
+                    if (pista.nombresClip[(size_t) celda.x].isEmpty())
+                        pista.nombresClip[(size_t) celda.x] = "Consolidado";
+                    seguro->mensaje = "Clip consolidado";
+                }
+                delete ventana;
+                if (seguro != nullptr)
+                    seguro->repaint();
             }), false);
     }
 
@@ -2887,7 +3194,10 @@ private:
         pintarBoton (&botonAgregarPista);
         pintarBoton (&botonEliminarPista);
         pintarBoton (&botonRenombrarPista);
+        pintarBoton (&botonAtras);
         pintarBoton (&botonPlay);
+        pintarBoton (&botonParar);
+        pintarBoton (&botonGrabar);
         pintarBoton (&botonGrabarAudio);
         pintarBoton (&botonGrabarMidi);
         pintarBoton (&botonMetronomo);
@@ -3045,6 +3355,13 @@ private:
 
 
     // Regla de compases sobre la linea de tiempo (distribucion Cakewalk).
+    static juce::String formatoMinutos (double segundos)
+    {
+        const int total = juce::jmax (0, (int) segundos);
+        return juce::String (total / 60) + ":"
+             + juce::String (total % 60).paddedLeft ('0', 2);
+    }
+
     void pintarReglaCompases (juce::Graphics& g, const jzare::Tema& tema,
                               juce::Rectangle<int> franja, int anchoNombre,
                               int divisiones)
@@ -3053,14 +3370,88 @@ private:
         if (regla.getWidth() <= 0 || divisiones <= 0)
             return;
         const int ancho = regla.getWidth() / divisiones;
+        // Cada division es un compas: su tiempo segun tempo y compas.
+        const double segundosPorCompas =
+            juce::jmax (1, compasNumerador.load())
+            * (60.0 / juce::jmax (1.0f, tempo.load()))
+            * (4.0 / juce::jmax (1, compasDenominador.load()));
         g.setFont (juce::FontOptions (fuente (11.0f), juce::Font::bold));
         for (int i = 0; i < divisiones; ++i)
         {
             auto celda = regla.removeFromLeft (ancho);
             g.setColour (tema.textoSuave);
             g.fillRect (celda.getX(), celda.getBottom() - 8, 1, 8);
-            g.drawText (juce::String (i + 1), celda.reduced (4, 0),
+            g.drawText (juce::String (i + 1) + "  "
+                            + formatoMinutos (i * segundosPorCompas),
+                        celda.reduced (4, 0),
                         juce::Justification::centredLeft, false);
+        }
+    }
+
+
+    // Cabecera de pista estilo Ableton (distribucion): numero con color,
+    // nombre, M, S, armar grabacion y monitoreo.
+    static constexpr int anchoCabeceraPista = 168;
+
+    std::array<juce::Rectangle<int>, 4> botonesCabecera (
+        juce::Rectangle<int> fila) const
+    {
+        auto cabecera = fila.withTrimmedLeft (6)
+                            .withWidth (anchoCabeceraPista - 6);
+        auto filaBotones = cabecera.removeFromBottom (20).reduced (2, 1);
+        std::array<juce::Rectangle<int>, 4> zonas;
+        zonas[0] = filaBotones.removeFromLeft (28).reduced (1, 1); // M
+        zonas[1] = filaBotones.removeFromLeft (28).reduced (1, 1); // S
+        zonas[2] = filaBotones.removeFromLeft (32).reduced (1, 1); // armar
+        zonas[3] = filaBotones.reduced (1, 1);                     // Monitor
+        return zonas;
+    }
+
+    void pintarCabeceraPista (juce::Graphics& g, const jzare::Tema& tema,
+                              juce::Rectangle<int> fila, size_t f)
+    {
+        const auto& pista = pistas[f];
+        auto cabecera = fila.withTrimmedLeft (6)
+                            .withWidth (anchoCabeceraPista - 6);
+        auto numero = cabecera.removeFromLeft (30).reduced (2, 4);
+        g.setColour (pista.color);
+        g.fillRoundedRectangle (numero.toFloat(), 5.0f);
+        g.setColour (juce::Colours::white);
+        g.setFont (juce::FontOptions (fuente (13.0f), juce::Font::bold));
+        g.drawText (juce::String ((int) f + 1), numero,
+                    juce::Justification::centred, false);
+        g.setColour (tema.texto);
+        g.setFont (juce::FontOptions (fuente (15.0f), juce::Font::bold));
+        g.drawText (pista.nombre, cabecera.withTrimmedBottom (20).reduced (4, 0),
+                    juce::Justification::centredLeft, false);
+        const auto zonas = botonesCabecera (fila);
+        const char* textos[4] = { "M", "S", "", "Monitor" };
+        const bool activos[4] = { pista.silencio, pista.solo,
+                                  pista.armada, pista.monitoreo };
+        const juce::Colour colores[4] = { juce::Colour (0xffe53935),
+                                          juce::Colour (0xfff2a541),
+                                          juce::Colour (0xffe53935),
+                                          juce::Colour (0xfff2a541) };
+        for (int i = 0; i < 4; ++i)
+        {
+            g.setColour (activos[i] ? colores[i] : tema.fondo);
+            g.fillRoundedRectangle (zonas[(size_t) i].toFloat(), 4.0f);
+            g.setColour (tema.textoSuave);
+            g.drawRoundedRectangle (zonas[(size_t) i].toFloat(), 4.0f, 1.0f);
+            if (i == 2)
+            {
+                g.setColour (activos[i] ? juce::Colours::white
+                                         : juce::Colour (0xffe53935));
+                const auto c = zonas[2].getCentre().toFloat();
+                g.fillEllipse (c.x - 5.0f, c.y - 5.0f, 10.0f, 10.0f);
+            }
+            else
+            {
+                g.setColour (activos[i] ? juce::Colours::white : tema.texto);
+                g.setFont (juce::FontOptions (fuente (11.0f), juce::Font::bold));
+                g.drawText (textos[i], zonas[(size_t) i],
+                            juce::Justification::centred, false);
+            }
         }
     }
 
@@ -3070,7 +3461,7 @@ private:
         auto franjaTitulo = area.withHeight (26);
         tituloVista (g, tema, area,
                      "Clip en vivo (Semilla): toca un clip y usa Reproducir / Detener / Editar");
-        const int anchoNombre = 96;
+        const int anchoNombre = anchoCabeceraPista;
         if (esVistaCakewalk())
             pintarReglaCompases (g, tema, franjaTitulo, anchoNombre, 6);
         const int altoFila = esVistaCakewalk()
@@ -3087,41 +3478,28 @@ private:
                 g.setColour (pistas[f].color.withAlpha (0.18f));
                 g.fillRoundedRectangle (fila.toFloat(), 6.0f);
             }
-            g.setColour (tema.texto);
-            g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
-            auto cabecera = fila.removeFromLeft (anchoNombre - 6);
-            g.drawText (pistas[f].nombre,
-                        esVistaCakewalk() ? cabecera.withTrimmedBottom (18) : cabecera,
-                        juce::Justification::centredLeft, false);
-            if (esVistaCakewalk())
-            {
-                auto filaMS = cabecera.removeFromBottom (18);
-                auto cajaM = filaMS.removeFromLeft (26).reduced (1, 1);
-                auto cajaS = filaMS.removeFromLeft (26).reduced (1, 1);
-                g.setColour (pistas[f].silencio ? juce::Colour (0xffe53935)
-                                                 : tema.fondo);
-                g.fillRoundedRectangle (cajaM.toFloat(), 4.0f);
-                g.setColour (pistas[f].solo ? juce::Colour (0xfff2a541)
-                                             : tema.fondo);
-                g.fillRoundedRectangle (cajaS.toFloat(), 4.0f);
-                g.setColour (tema.texto);
-                g.setFont (juce::FontOptions (fuente (11.0f), juce::Font::bold));
-                g.drawText ("M", cajaM, juce::Justification::centred, false);
-                g.drawText ("S", cajaS, juce::Justification::centred, false);
-            }
+            pintarCabeceraPista (g, tema, fila, f);
+            fila.removeFromLeft (anchoNombre - 6);
             for (int c = 0; c < 6; ++c)
             {
                 auto celda = fila.removeFromLeft (anchoCelda).reduced (4, 6);
                 const bool activo = pistas[f].clips[(size_t) c];
+                const bool desactivado = pistas[f].clipsDesactivados[(size_t) c];
                 const bool elegido = clipSeleccionado == juce::Point<int> (c, (int) f);
-                g.setColour (activo ? pistas[f].color : tema.fondo);
+                g.setColour (activo && ! desactivado ? pistas[f].color
+                             : activo ? pistas[f].color.withAlpha (0.25f)
+                                      : tema.fondo);
                 g.fillRoundedRectangle (celda.toFloat(), 10.0f);
                 g.setColour (elegido ? tema.texto
                              : c == pasoActual() % 6 ? tema.acento : tema.textoSuave);
                 g.drawRoundedRectangle (celda.toFloat(), 10.0f, elegido ? 3.0f : 1.4f);
-                g.setColour (activo ? juce::Colours::white : tema.textoSuave);
-                g.setFont (juce::FontOptions (fuente (17.0f), juce::Font::bold));
-                g.drawText (activo ? ">" : ".", celda,
+                g.setColour (activo && ! desactivado ? juce::Colours::white
+                                                      : tema.textoSuave);
+                g.setFont (juce::FontOptions (fuente (13.0f), juce::Font::bold));
+                const auto nombreClip = pistas[f].nombresClip[(size_t) c];
+                g.drawText (nombreClip.isNotEmpty() ? nombreClip
+                            : desactivado ? "Desactivado"
+                            : activo ? ">" : ".", celda,
                             juce::Justification::centred, false);
             }
         }
@@ -3131,7 +3509,7 @@ private:
     {
         auto area = areaPrincipal.reduced (16, 12);
         area.removeFromTop (26);
-        const int anchoNombre = 96;
+        const int anchoNombre = anchoCabeceraPista;
         const int altoFila = esVistaCakewalk()
             ? juce::jmin (56, area.getHeight() / juce::jmax (1, (int) pistas.size()))
             : area.getHeight() / juce::jmax (1, (int) pistas.size());
@@ -3152,7 +3530,7 @@ private:
     {
         auto franjaTitulo = area.withHeight (26);
         tituloVista (g, tema, area, titulo);
-        const int anchoNombre = 96;
+        const int anchoNombre = anchoCabeceraPista;
         if (esVistaCakewalk())
             pintarReglaCompases (g, tema, franjaTitulo, anchoNombre, 8);
         const int altoFila = esVistaCakewalk()
@@ -3168,28 +3546,8 @@ private:
                 g.setColour (pistas[f].color.withAlpha (0.18f));
                 g.fillRoundedRectangle (fila.toFloat(), 6.0f);
             }
-            g.setColour (tema.texto);
-            g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
-            auto cabecera = fila.removeFromLeft (anchoNombre - 6);
-            g.drawText (pistas[f].nombre,
-                        esVistaCakewalk() ? cabecera.withTrimmedBottom (18) : cabecera,
-                        juce::Justification::centredLeft, false);
-            if (esVistaCakewalk())
-            {
-                auto filaMS = cabecera.removeFromBottom (18);
-                auto cajaM = filaMS.removeFromLeft (26).reduced (1, 1);
-                auto cajaS = filaMS.removeFromLeft (26).reduced (1, 1);
-                g.setColour (pistas[f].silencio ? juce::Colour (0xffe53935)
-                                                 : tema.fondo);
-                g.fillRoundedRectangle (cajaM.toFloat(), 4.0f);
-                g.setColour (pistas[f].solo ? juce::Colour (0xfff2a541)
-                                             : tema.fondo);
-                g.fillRoundedRectangle (cajaS.toFloat(), 4.0f);
-                g.setColour (tema.texto);
-                g.setFont (juce::FontOptions (fuente (11.0f), juce::Font::bold));
-                g.drawText ("M", cajaM, juce::Justification::centred, false);
-                g.drawText ("S", cajaS, juce::Justification::centred, false);
-            }
+            pintarCabeceraPista (g, tema, fila, f);
+            fila.removeFromLeft (anchoNombre - 6);
             auto carril = fila.reduced (2, 6);
             g.setColour (tema.fondo);
             g.fillRoundedRectangle (carril.toFloat(), 8.0f);
@@ -3216,7 +3574,7 @@ private:
     {
         tituloVista (g, tema, area,
                      "Patrones (Channel rack): toca los pasos para encenderlos");
-        const int anchoNombre = 96;
+        const int anchoNombre = anchoCabeceraPista;
         const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
         const int anchoCelda = (area.getWidth() - anchoNombre) / 16;
         for (size_t f = 0; f < pistas.size(); ++f)
@@ -3229,28 +3587,8 @@ private:
                 g.setColour (pistas[f].color.withAlpha (0.18f));
                 g.fillRoundedRectangle (fila.toFloat(), 6.0f);
             }
-            g.setColour (tema.texto);
-            g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
-            auto cabecera = fila.removeFromLeft (anchoNombre - 6);
-            g.drawText (pistas[f].nombre,
-                        esVistaCakewalk() ? cabecera.withTrimmedBottom (18) : cabecera,
-                        juce::Justification::centredLeft, false);
-            if (esVistaCakewalk())
-            {
-                auto filaMS = cabecera.removeFromBottom (18);
-                auto cajaM = filaMS.removeFromLeft (26).reduced (1, 1);
-                auto cajaS = filaMS.removeFromLeft (26).reduced (1, 1);
-                g.setColour (pistas[f].silencio ? juce::Colour (0xffe53935)
-                                                 : tema.fondo);
-                g.fillRoundedRectangle (cajaM.toFloat(), 4.0f);
-                g.setColour (pistas[f].solo ? juce::Colour (0xfff2a541)
-                                             : tema.fondo);
-                g.fillRoundedRectangle (cajaS.toFloat(), 4.0f);
-                g.setColour (tema.texto);
-                g.setFont (juce::FontOptions (fuente (11.0f), juce::Font::bold));
-                g.drawText ("M", cajaM, juce::Justification::centred, false);
-                g.drawText ("S", cajaS, juce::Justification::centred, false);
-            }
+            pintarCabeceraPista (g, tema, fila, f);
+            fila.removeFromLeft (anchoNombre - 6);
             for (int s = 0; s < 16; ++s)
             {
                 auto celda = fila.removeFromLeft (anchoCelda).reduced (2, 8);
@@ -3271,7 +3609,7 @@ private:
     {
         auto area = areaPrincipal.reduced (16, 12);
         area.removeFromTop (26);
-        const int anchoNombre = 96;
+        const int anchoNombre = anchoCabeceraPista;
         const int altoFila = area.getHeight() / juce::jmax (1, (int) pistas.size());
         const int anchoCelda = (area.getWidth() - anchoNombre) / 16;
         for (size_t f = 0; f < pistas.size(); ++f)
@@ -4126,9 +4464,12 @@ private:
         const int pasoTotal = (int) (muestrasTocadas.load() / muestrasPorPaso());
         const int pasosPorTiempo = juce::jmax (1, 16 / juce::jmax (1, compasDenominador.load()));
         const int numCompas = juce::jmax (1, compasNumerador.load());
+        const double segundos = muestreoActual.load() > 0.0f
+            ? (double) muestrasTocadas.load() / muestreoActual.load() : 0.0;
         etiquetaPosicion.setText (
             juce::String (pasoTotal / (pasosPorTiempo * numCompas) + 1) + "."
                 + juce::String ((pasoTotal / pasosPorTiempo) % numCompas + 1)
+                + "  " + formatoMinutos (segundos)
                 + "  " + juce::String (numCompas) + "/"
                 + juce::String (compasDenominador.load()),
             juce::dontSendNotification);
@@ -4215,6 +4556,10 @@ private:
     float escalaLetra = 1.0f;
     int pistaSeleccionada = 0;
     juce::Point<int> clipSeleccionado { -1, -1 };
+    bool portapapelesClip = false;
+    bool portapapelesDesactivado = false;
+    juce::String portapapelesNombre;
+    bool hayPortapapeles = false;
     juce::String mensaje = "Jzare DAW 0.5.0 - listo";
     std::vector<Pista> pistas;
 
@@ -4243,7 +4588,8 @@ private:
     juce::Label titulo, etiquetaTempo, etiquetaPosicion, etiquetaMaster,
                 etiquetaPlugin;
     juce::ComboBox selectorTema, selectorInstrumentos, selectorEfectos;
-    juce::TextButton botonVerticalHorizontal, botonPlay, botonGrabarAudio,
+    juce::TextButton botonVerticalHorizontal, botonAtras, botonPlay, botonParar,
+                     botonGrabar, botonGrabarAudio,
                      botonGrabarMidi, botonMetronomo, botonPlugins, botonAyuda,
                      botonLetra, botonAgregarPista, botonEliminarPista,
                      botonRenombrarPista, botonClipPlay, botonClipStop,
