@@ -1811,6 +1811,10 @@ private:
         std::function<void (int, bool)> alCambiarSilencio;
         std::function<void (int, bool)> alCambiarSolo;
         std::function<void()> alCerrar;
+        // Achica la ventana a una esquina (para ponerla junto a un
+        // plugin) o la regresa a su tamano anterior. Devuelve true si
+        // quedo achicada.
+        std::function<bool()> alAchicar;
 
         ContenidoSegundaPantalla()
         {
@@ -1839,6 +1843,17 @@ private:
             botonCerrar.onClick = [this] { if (alCerrar) alCerrar(); };
             addAndMakeVisible (botonCerrar);
 
+            botonAchicar.setButtonText ("Achicar");
+            botonAchicar.setTooltip ("Ventana compacta en una esquina, "
+                                     "para ponerla junto a otro plugin");
+            botonAchicar.onClick = [this]
+            {
+                if (alAchicar)
+                    botonAchicar.setButtonText (alAchicar() ? "Agrandar"
+                                                            : "Achicar");
+            };
+            addAndMakeVisible (botonAchicar);
+
             for (int i = 0; i < 16; ++i)
             {
                 nombres[(size_t) i].setJustificationType (
@@ -1860,6 +1875,7 @@ private:
                 addChildComponent (deslizador);
 
                 silencios[(size_t) i].setButtonText ("Silenciar");
+                silencios[(size_t) i].setTooltip ("Silenciar esta pista");
                 silencios[(size_t) i].setClickingTogglesState (true);
                 silencios[(size_t) i].onClick = [this, i]
                 {
@@ -1870,6 +1886,7 @@ private:
                 addChildComponent (silencios[(size_t) i]);
 
                 solos[(size_t) i].setButtonText ("Solo");
+                solos[(size_t) i].setTooltip ("Solo esta pista");
                 solos[(size_t) i].setClickingTogglesState (true);
                 solos[(size_t) i].onClick = [this, i]
                 {
@@ -1913,21 +1930,56 @@ private:
             repaint();
         }
 
+        // Rejilla de tiras del mezclador. En ventanas angostas (achicada
+        // junto a un plugin) las tiras se reparten en varias filas para
+        // que cada una conserve un ancho usable y nada se salga.
+        std::vector<juce::Rectangle<int>> rejillaMezclador (
+            juce::Rectangle<int> area) const
+        {
+            std::vector<juce::Rectangle<int>> celdas;
+            const int n = (int) datos.tiras.size();
+            if (n <= 0)
+                return celdas;
+            const int anchoMinimo = 40;
+            const int columnasMax = juce::jmax (1, area.getWidth()
+                                                       / anchoMinimo);
+            const int filas = (n + columnasMax - 1) / columnasMax;
+            const int columnas = (n + filas - 1) / filas;
+            const int ancho = area.getWidth() / columnas;
+            const int alto = area.getHeight() / filas;
+            for (int i = 0; i < n; ++i)
+            {
+                const int fila = i / columnas;
+                const int columna = i % columnas;
+                celdas.push_back (
+                    juce::Rectangle<int> (area.getX() + columna * ancho,
+                                          area.getY() + fila * alto,
+                                          ancho, alto)
+                        .reduced (3, 3));
+            }
+            return celdas;
+        }
+
+        juce::Rectangle<int> areaContenido() const
+        {
+            auto area = getLocalBounds().reduced (
+                getWidth() < 560 ? 8 : 16, getHeight() < 400 ? 6 : 12);
+            area.removeFromTop (44);
+            return area;
+        }
+
         void paint (juce::Graphics& g) override
         {
             g.fillAll (juce::Colour (0xfff3ead9));
-            auto area = getLocalBounds().reduced (16, 12);
-            area.removeFromTop (44);
+            auto area = areaContenido();
             g.setColour (juce::Colour (0xff1a1712));
             if (modo == 1)
             {
                 // Tiras del mezclador: color de pista sobre cada deslizador.
-                const int n = juce::jmax (1, (int) datos.tiras.size());
-                const int ancho = area.getWidth() / n;
-                for (int i = 0; i < (int) datos.tiras.size(); ++i)
+                const auto celdas = rejillaMezclador (area);
+                for (int i = 0; i < (int) celdas.size(); ++i)
                 {
-                    auto tira = area.withX (area.getX() + i * ancho)
-                                    .withWidth (ancho).reduced (4, 0);
+                    auto tira = celdas[(size_t) i];
                     g.setColour (datos.tiras[(size_t) i].color);
                     g.fillRoundedRectangle (
                         tira.removeFromTop (10).toFloat(), 4.0f);
@@ -1945,14 +1997,19 @@ private:
                     auto columna = area.withX (area.getX() + c * ancho)
                                        .withWidth (ancho).reduced (6, 0);
                     g.setColour (juce::Colour (0xff141414));
-                    g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+                    const bool angosto = getWidth() < 560;
+                    g.setFont (juce::FontOptions (angosto ? 13.0f : 16.0f,
+                                                  juce::Font::bold));
                     g.drawText (titulos[c], columna.removeFromTop (28),
                                 juce::Justification::centredLeft, false);
-                    g.setFont (juce::FontOptions (14.0f));
+                    g.setFont (juce::FontOptions (angosto ? 11.5f : 14.0f));
                     for (const auto& nombre : *listas[c])
                     {
+                        if (columna.getHeight() < 24)
+                            break;
                         g.setColour (juce::Colour (0xfffffaf0));
-                        auto caja = columna.removeFromTop (34).reduced (0, 3);
+                        auto caja = columna.removeFromTop (angosto ? 27 : 34)
+                                           .reduced (0, 3);
                         g.fillRoundedRectangle (caja.toFloat(), 7.0f);
                         g.setColour (juce::Colour (0xff1a1712));
                         g.drawText (nombre, caja.reduced (9, 0),
@@ -1962,7 +2019,8 @@ private:
             }
             else if (modo == 3)
             {
-                g.setFont (juce::FontOptions (17.0f));
+                g.setFont (juce::FontOptions (getWidth() < 560 ? 13.5f
+                                                               : 17.0f));
                 juce::String texto = "Proyecto: " + datos.proyecto
                     + "\nTempo: " + juce::String ((int) datos.tempo) + " BPM"
                     + "\nCompas: " + juce::String (datos.compasNumerador)
@@ -1976,7 +2034,8 @@ private:
             }
             else
             {
-                g.setFont (juce::FontOptions (16.0f));
+                g.setFont (juce::FontOptions (getWidth() < 560 ? 13.0f
+                                                               : 16.0f));
                 g.drawText ("Nada en esta pantalla. Elige Mezclador, "
                             "Explorador o Proyecto arriba, o cierra con X.",
                             area, juce::Justification::centred, true);
@@ -1985,27 +2044,71 @@ private:
 
         void resized() override
         {
-            auto area = getLocalBounds().reduced (16, 12);
+            const bool angosto = getWidth() < 560;
+            auto area = getLocalBounds().reduced (angosto ? 8 : 16,
+                                                  getHeight() < 400 ? 6 : 12);
             auto fila = area.removeFromTop (40);
-            titulo.setBounds (fila.removeFromLeft (300));
-            botonCerrar.setBounds (fila.removeFromRight (96).reduced (3, 3));
-            selector.setBounds (fila.removeFromRight (190).reduced (3, 3));
+            botonCerrar.setBounds (
+                fila.removeFromRight (angosto ? 76 : 96).reduced (3, 3));
+            botonAchicar.setBounds (
+                fila.removeFromRight (angosto ? 80 : 96).reduced (3, 3));
+            selector.setBounds (
+                fila.removeFromRight (angosto ? 128 : 190).reduced (3, 3));
+            titulo.setFont (juce::FontOptions (angosto ? 14.0f : 19.0f,
+                                               juce::Font::bold));
+            titulo.setText (angosto ? "Jzare - 2a pantalla"
+                                    : "Jzare DAW - segunda pantalla",
+                            juce::dontSendNotification);
+            titulo.setBounds (fila);
             area.removeFromTop (4);
             if (modo != 1)
                 return;
-            const int n = juce::jmax (1, (int) datos.tiras.size());
-            const int ancho = area.getWidth() / n;
+            const auto celdas = rejillaMezclador (area);
             for (int i = 0; i < 16; ++i)
             {
-                auto tira = area.withX (area.getX() + i * ancho)
-                                .withWidth (ancho).reduced (4, 0);
-                tira.removeFromTop (14);
-                nombres[(size_t) i].setBounds (tira.removeFromTop (40));
-                solos[(size_t) i].setBounds (
-                    tira.removeFromBottom (36).reduced (2, 3));
-                silencios[(size_t) i].setBounds (
-                    tira.removeFromBottom (36).reduced (2, 3));
-                volumenes[(size_t) i].setBounds (tira.reduced (8, 4));
+                if (i >= (int) celdas.size())
+                {
+                    nombres[(size_t) i].setBounds ({});
+                    volumenes[(size_t) i].setBounds ({});
+                    silencios[(size_t) i].setBounds ({});
+                    solos[(size_t) i].setBounds ({});
+                    continue;
+                }
+                auto tira = celdas[(size_t) i];
+                const bool tiraAngosta = tira.getWidth() < 72;
+                const bool tiraBaja = tira.getHeight() < 220;
+                tira.removeFromTop (13);
+                nombres[(size_t) i].setFont (
+                    juce::FontOptions (tiraAngosta ? 11.0f : 13.0f));
+                nombres[(size_t) i].setBounds (tira.removeFromTop (
+                    tira.getHeight() < 110 ? 18 : tiraBaja ? 26 : 40));
+                solos[(size_t) i].setButtonText ("Solo");
+                silencios[(size_t) i].setButtonText (
+                    tira.getWidth() >= 72 ? "Silenciar"
+                    : tira.getWidth() >= 50 ? "Sil." : "S");
+                if (tiraBaja)
+                {
+                    // Ventana achicada: Silenciar y Solo lado a lado en
+                    // una sola fila para dejarle altura al deslizador.
+                    auto filaBotones = tira.removeFromBottom (
+                        tira.getHeight() < 110 ? 26 : 30);
+                    silencios[(size_t) i].setBounds (
+                        filaBotones.removeFromLeft (filaBotones.getWidth() / 2)
+                            .reduced (1, 2));
+                    solos[(size_t) i].setBounds (filaBotones.reduced (1, 2));
+                }
+                else
+                {
+                    solos[(size_t) i].setBounds (
+                        tira.removeFromBottom (36).reduced (1, 2));
+                    silencios[(size_t) i].setBounds (
+                        tira.removeFromBottom (36).reduced (1, 2));
+                }
+                if (tira.getHeight() > 8)
+                    volumenes[(size_t) i].setBounds (
+                        tira.reduced (tiraAngosta ? 3 : 8, 3));
+                else
+                    volumenes[(size_t) i].setBounds ({});
             }
         }
 
@@ -2013,7 +2116,7 @@ private:
         DatosSegundaPantalla datos;
         juce::Label titulo;
         juce::ComboBox selector;
-        juce::TextButton botonCerrar;
+        juce::TextButton botonCerrar, botonAchicar;
         std::array<juce::Label, 16> nombres;
         std::array<juce::Slider, 16> volumenes;
         std::array<juce::TextButton, 16> silencios, solos;
@@ -2029,6 +2132,9 @@ private:
             setUsingNativeTitleBar (true);
             setContentOwned (contenido, true);
             setResizable (true, true);
+            // Se puede achicar hasta 320x240 para dejarla en una esquina
+            // junto a la ventana de otro plugin.
+            setResizeLimits (320, 240, 10000, 10000);
             centreWithSize (760, 520);
         }
         void closeButtonPressed() override { setVisible (false); }
@@ -2088,7 +2194,45 @@ private:
             mensaje = "Segunda pantalla quitada";
             repaint();
         };
+        contenido->alAchicar = [this] { return achicarSegundaPantalla(); };
         ventanaSegunda = std::make_unique<VentanaSegundaPantalla> (contenido);
+    }
+
+    // Achica la ventana de segunda pantalla a 420x320 en la esquina
+    // inferior derecha del monitor donde este, para ponerla junto a
+    // otro plugin. Al volver a pulsar regresa a su tamano anterior.
+    bool achicarSegundaPantalla()
+    {
+        if (ventanaSegunda == nullptr)
+            return false;
+        if (segundaAchicada)
+        {
+            if (! limitesAntesAchicar.isEmpty())
+                ventanaSegunda->setBounds (limitesAntesAchicar);
+            segundaAchicada = false;
+            mensaje = "Segunda pantalla en tamano normal";
+            repaint();
+            return false;
+        }
+        limitesAntesAchicar = ventanaSegunda->getBounds();
+        auto area = limitesAntesAchicar;
+        const auto pantallas =
+            juce::Desktop::getInstance().getDisplays().displays;
+        for (const auto& pantalla : pantallas)
+            if (pantalla.userArea.contains (limitesAntesAchicar.getCentre()))
+                area = pantalla.userArea;
+        if (area == limitesAntesAchicar && ! pantallas.empty())
+            area = pantallas[0].userArea;
+        const int ancho = juce::jmin (420, area.getWidth());
+        const int alto = juce::jmin (320, area.getHeight());
+        ventanaSegunda->setBounds (area.getRight() - ancho - 12,
+                                   area.getBottom() - alto - 12,
+                                   ancho, alto);
+        ventanaSegunda->toFront (true);
+        segundaAchicada = true;
+        mensaje = "Mezclador achicado en la esquina: ponlo junto a tu plugin";
+        repaint();
+        return true;
     }
 
     void abrirSegundaPantallaEn (juce::Rectangle<int> areaPantalla,
@@ -2102,6 +2246,10 @@ private:
                 juce::jmin (900, areaPantalla.getWidth() - 80),
                 juce::jmin (620, areaPantalla.getHeight() - 80));
         ventanaSegunda->setBounds (destino);
+        segundaAchicada = false;
+        if (auto* contenido = dynamic_cast<ContenidoSegundaPantalla*> (
+                ventanaSegunda->getContentComponent()))
+            contenido->botonAchicar.setButtonText ("Achicar");
         ventanaSegunda->setVisible (true);
         ventanaSegunda->toFront (true);
         mensaje = automatico
@@ -2130,6 +2278,10 @@ private:
             if (ventanaSegunda == nullptr)
                 crearVentanaSegunda();
             ventanaSegunda->centreWithSize (760, 520);
+            segundaAchicada = false;
+            if (auto* contenido = dynamic_cast<ContenidoSegundaPantalla*> (
+                    ventanaSegunda->getContentComponent()))
+                contenido->botonAchicar.setButtonText ("Achicar");
             ventanaSegunda->setVisible (true);
             ventanaSegunda->toFront (true);
             mensaje = "Ventana de segunda pantalla abierta: arrastrala a tu otro monitor";
@@ -3467,6 +3619,8 @@ private:
     std::unique_ptr<juce::AudioPluginInstance> pluginCargado;
     std::unique_ptr<VentanaPlugin> ventanaPlugin;
     std::unique_ptr<VentanaSegundaPantalla> ventanaSegunda;
+    juce::Rectangle<int> limitesAntesAchicar;
+    bool segundaAchicada = false;
     std::unique_ptr<VentanaMetronomo> ventanaMetronomo;
     std::unique_ptr<juce::FileChooser> selectorCarpeta;
     juce::CriticalSection candadoPlugin;
