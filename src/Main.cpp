@@ -239,6 +239,12 @@ public:
             areaPrincipal.removeFromRight (4);
         }
         botonCerrarExplorador.setVisible (exploradorVisible);
+        const bool verBotonesPista = modo == Modo::principiante
+                                  && subvista == Subvista::cuadricula
+                                  && panelEstudio == 0;
+        for (size_t i = 0; i < botonesPista.size(); ++i)
+            for (auto* b : botonesPista[i])
+                b->setVisible (verBotonesPista && i < pistas.size());
         if (exploradorVisible)
         {
             botonCerrarExplorador.setBounds (
@@ -296,7 +302,9 @@ public:
 
         // Botones M / Solo / Efectos de cada tarjeta (principiante).
         const bool verTarjetas = modo == Modo::principiante
-                              && subvista == Subvista::cuadricula;
+                              && subvista == Subvista::cuadricula
+                              && panelEstudio == 0
+                              && ! pistas.empty();
         auto areaTarjetas = areaPrincipal.reduced (16, 12);
         areaTarjetas.removeFromTop (26);
         const int alto = juce::jmax (1, areaTarjetas.getHeight()
@@ -973,7 +981,7 @@ private:
         };
         addAndMakeVisible (botonClipStop);
 
-        botonClipEditar.setButtonText (juce::String::fromUTF8 ("\u270e Editar"));
+        botonClipEditar.setButtonText ("Editar");
         botonClipEditar.setTooltip ("Editar en Piano Roll");
         botonClipEditar.onClick = [this]
         {
@@ -2719,6 +2727,12 @@ private:
         etiquetaPlugin.setVisible (panelPluginsVisible);
         botonCerrarPlugins.setVisible (panelPluginsVisible);
         botonCerrarExplorador.setVisible (exploradorVisible);
+        const bool verBotonesPista = modo == Modo::principiante
+                                  && subvista == Subvista::cuadricula
+                                  && panelEstudio == 0;
+        for (size_t i = 0; i < botonesPista.size(); ++i)
+            for (auto* b : botonesPista[i])
+                b->setVisible (verBotonesPista && i < pistas.size());
         if (exploradorVisible)
             botonCerrarExplorador.toFront (false);
         if (panelPluginsVisible)
