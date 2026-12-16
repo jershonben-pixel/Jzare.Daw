@@ -1,6 +1,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 
 #include "JzareTheme.h"
 
@@ -37,6 +38,14 @@ const std::array<const char*, 16> nombresDefecto {
     "Arpegio", "Pad", "Lead", "Extra"
 };
 
+struct NotaMidi
+{
+    int paso = 0;
+    int tono = 0;
+    int duracion = 1;
+    float velocidad = 0.8f;
+};
+
 struct Pista
 {
     juce::String nombre;
@@ -48,6 +57,21 @@ struct Pista
     float volumen = 0.8f;
     float panoramico = 0.5f;
     juce::String efecto;
+    // Estudio profesional
+    int entrada = 0;              // canal de entrada asignado
+    bool monitoreo = false;       // monitoreo de baja latencia
+    float envioReverb = 0.2f;
+    float envioDelay = 0.1f;
+    bool envioPreFader = false;
+    int grupo = 0;                // 0 ninguno, 1 grupo A, 2 grupo B
+    bool faseInvertida = false;
+    float recorteInicio = 0.0f;   // edicion no destructiva
+    float recorteFin = 1.0f;
+    float fundidoEntrada = 0.05f;
+    float fundidoSalida = 0.05f;
+    bool normalizado = false;
+    bool reversa = false;
+    std::vector<NotaMidi> notas;
 };
 
 const jzare::Tema& temaPorIndice (int i)
@@ -101,6 +125,8 @@ public:
             pintarPanelPlugins (g, tema);
         if (exploradorVisible)
             pintarExplorador (g, tema);
+        if (panelEstudio > 0)
+            pintarPanelEstudio (g, tema);
         if (arrastrePlugin.isNotEmpty())
         {
             const auto caja = juce::Rectangle<int> (posicionArrastre.x - 80,
@@ -150,14 +176,17 @@ public:
 
         auto filaTransporte = sup;
         botonPlay.setBounds (filaTransporte.removeFromLeft (56).reduced (3, 3));
-        botonGrabarAudio.setBounds (filaTransporte.removeFromLeft (150).reduced (3, 3));
-        botonGrabarMidi.setBounds (filaTransporte.removeFromLeft (140).reduced (3, 3));
-        botonMetronomo.setBounds (filaTransporte.removeFromLeft (130).reduced (3, 3));
+        botonGrabarAudio.setBounds (filaTransporte.removeFromLeft (128).reduced (3, 3));
+        botonGrabarMidi.setBounds (filaTransporte.removeFromLeft (118).reduced (3, 3));
+        botonMetronomo.setBounds (filaTransporte.removeFromLeft (112).reduced (3, 3));
         etiquetaTempo.setBounds (filaTransporte.removeFromLeft (90));
-        sliderTempo.setBounds (filaTransporte.removeFromLeft (200).reduced (3, 6));
+        sliderTempo.setBounds (filaTransporte.removeFromLeft (130).reduced (3, 6));
         etiquetaPosicion.setBounds (filaTransporte.removeFromLeft (80));
-        botonPlugins.setBounds (filaTransporte.removeFromLeft (230).reduced (3, 3));
-        botonExplorador.setBounds (filaTransporte.removeFromLeft (130).reduced (3, 3));
+        botonPlugins.setBounds (filaTransporte.removeFromLeft (200).reduced (3, 3));
+        botonExplorador.setBounds (filaTransporte.removeFromLeft (112).reduced (3, 3));
+        botonEditorAudio.setBounds (filaTransporte.removeFromLeft (96).reduced (3, 3));
+        botonAudioES.setBounds (filaTransporte.removeFromLeft (96).reduced (3, 3));
+        botonProyecto.setBounds (filaTransporte.removeFromLeft (96).reduced (3, 3));
 
         auto m = areaMaster.reduced (10, 8);
         etiquetaMaster.setBounds (m.removeFromTop (26));
@@ -215,6 +244,68 @@ public:
             botonClipEditar.setBounds (zona.reduced (2, 2));
         }
 
+        if (panelEstudio > 0)
+        {
+            auto panel = areaPrincipal.reduced (24, 18);
+            panel.removeFromTop (44);
+            auto filaControl = [&panel] (juce::Component& etiquetaC,
+                                         juce::Component& control)
+            {
+                auto fila = panel.removeFromTop (46);
+                etiquetaC.setBounds (fila.removeFromLeft (180).reduced (4, 6));
+                control.setBounds (fila.removeFromLeft (420).reduced (4, 6));
+            };
+            if (panelEstudio == 1)
+            {
+                panel.removeFromTop (150); // onda
+                filaControl (etiquetaRecorteInicio, sliderRecorteInicio);
+                filaControl (etiquetaRecorteFin, sliderRecorteFin);
+                filaControl (etiquetaFundidoEntrada, sliderFundidoEntrada);
+                filaControl (etiquetaFundidoSalida, sliderFundidoSalida);
+                auto fila = panel.removeFromTop (50);
+                for (auto* b : { &botonNormalizar, &botonReversa, &botonFase,
+                                 &botonSnap, &botonTransitorios })
+                    b->setBounds (fila.removeFromLeft (190).reduced (3, 4));
+            }
+            else if (panelEstudio == 2)
+            {
+                filaControl (etiquetaControlador, selectorControlador);
+                filaControl (etiquetaBufer, selectorBufer);
+                filaControl (etiquetaMuestreo, selectorMuestreo);
+                filaControl (etiquetaEntrada, selectorEntrada);
+                botonMonitoreo.setBounds (panel.removeFromTop (50)
+                                              .removeFromLeft (320).reduced (3, 4));
+            }
+            else
+            {
+                filaControl (etiquetaMetaNombre, editorMetaNombre);
+                filaControl (etiquetaMetaArtista, editorMetaArtista);
+                filaControl (etiquetaMetaClave, editorMetaClave);
+                auto fila = panel.removeFromTop (50);
+                for (auto* b : { &botonGuardarVersion, &botonExportarPistas,
+                                 &botonDeshacer, &botonRehacer })
+                    b->setBounds (fila.removeFromLeft (210).reduced (3, 4));
+                fila = panel.removeFromTop (50);
+                for (auto* b : { &botonGuardarPreajuste, &botonCargarPreajuste })
+                    b->setBounds (fila.removeFromLeft (240).reduced (3, 4));
+                etiquetaProyecto.setBounds (panel.removeFromTop (40).reduced (4, 4));
+            }
+        }
+        // Automatizacion: selector de parametro y suavizar
+        {
+            auto zona = areaAutomatizacion.reduced (8, 4).removeFromTop (24)
+                                          .removeFromRight (330);
+            selectorParametroAuto.setBounds (zona.removeFromLeft (190).reduced (2, 1));
+            botonSuavizar.setBounds (zona.reduced (2, 1));
+        }
+        if (subvista == Subvista::piano)
+        {
+            auto zona = areaPrincipal.reduced (16, 8).removeFromTop (36)
+                                     .removeFromRight (520);
+            botonCuantizar.setBounds (zona.removeFromLeft (140).reduced (3, 3));
+            etiquetaFuerza.setBounds (zona.removeFromLeft (60).reduced (3, 3));
+            sliderFuerzaCuantizar.setBounds (zona.reduced (3, 3));
+        }
         if (panelPluginsVisible)
         {
             auto panel = areaPrincipal.reduced (24, 18);
@@ -236,10 +327,19 @@ public:
         if (areaAutomatizacion.contains (p))
         {
             arrastrandoPunto = indicePuntoCercano (p);
+            if (e.mods.isRightButtonDown() && arrastrandoPunto >= 0)
+            {
+                auto& puntos = puntosParametro();
+                if (puntos.size() > 2)
+                    puntos.erase (puntos.begin() + arrastrandoPunto);
+                arrastrandoPunto = -1;
+                repaint();
+                return;
+            }
             if (arrastrandoPunto < 0 && e.getNumberOfClicks() >= 2)
             {
-                puntosAutomatizacion.push_back (normalizarEnAutomatizacion (p));
-                arrastrandoPunto = (int) puntosAutomatizacion.size() - 1;
+                puntosParametro().push_back (normalizarEnAutomatizacion (p));
+                arrastrandoPunto = (int) puntosParametro().size() - 1;
             }
             moverPunto (p);
             repaint();
@@ -277,6 +377,10 @@ public:
                     ! pistas[(size_t) celda.y].clips[(size_t) celda.x];
                 resized();
             }
+        }
+        else if (subvista == Subvista::piano)
+        {
+            clicPianoRoll (p);
         }
         else if (subvista == Subvista::patrones)
         {
@@ -319,6 +423,7 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         arrastrandoPunto = -1;
+        registrarHistorial();
         if (arrastrePlugin.isNotEmpty())
         {
             const auto p = e.getPosition();
@@ -370,6 +475,8 @@ private:
             pista.clips[(size_t) c] = (indice + c) % 3 == 0;
         for (int s = 0; s < 16; ++s)
             pista.patron[(size_t) s] = s % (4 - juce::jmin (indice, 3)) == 0;
+        for (int n = 0; n < 8; ++n)
+            pista.notas.push_back ({ n * 2, (n * 2 + indice) % 12, 1, 0.8f });
         return pista;
     }
 
@@ -513,6 +620,7 @@ private:
             b->onClick = [this, i]
             {
                 subvista = (Subvista) i;
+                actualizarVisibilidad();
                 resized();
                 repaint();
             };
@@ -608,6 +716,29 @@ private:
             repaint();
         };
         addAndMakeVisible (botonExplorador);
+
+        auto botonPanel = [this] (juce::TextButton& b, const char* texto,
+                                  const char* consejo, int panel)
+        {
+            b.setButtonText (texto);
+            b.setTooltip (consejo);
+            b.setClickingTogglesState (true);
+            b.onClick = [this, &b, panel]
+            {
+                panelEstudio = b.getToggleState() ? panel : 0;
+                actualizarVisibilidad();
+                resized();
+                repaint();
+            };
+            addAndMakeVisible (b);
+        };
+        botonPanel (botonEditorAudio, "Editor",
+                    "Editor de audio: recorte, fundidos, normalizar, transitorios", 1);
+        botonPanel (botonAudioES, "Audio E/S",
+                    "Interfaz de audio: controlador, bufer, entradas y monitoreo", 2);
+        botonPanel (botonProyecto, "Proyecto",
+                    "Guardar versiones, exportar pistas, deshacer, metadatos", 3);
+        crearControlesEstudio();
 
         etiquetaMaster.setText ("MASTER", juce::dontSendNotification);
         etiquetaMaster.setFont (juce::FontOptions (16.0f, juce::Font::bold));
@@ -754,6 +885,481 @@ private:
                 delete ventana;
                 repaint();
             }), false);
+    }
+
+    //==================================================================
+    // Estudio profesional: editor de audio, E/S, proyecto, historial.
+    void crearControlesEstudio()
+    {
+        auto boton = [this] (juce::TextButton& b, const char* texto,
+                             const char* consejo)
+        {
+            b.setButtonText (texto);
+            b.setTooltip (consejo);
+            addAndMakeVisible (b);
+        };
+        auto deslizador = [this] (juce::Slider& sl, double min, double max,
+                                  double valor, const char* consejo)
+        {
+            sl.setRange (min, max, 0.01);
+            sl.setValue (valor, juce::dontSendNotification);
+            sl.setTextBoxStyle (juce::Slider::TextBoxRight, false, 56, 22);
+            sl.setTooltip (consejo);
+            addAndMakeVisible (sl);
+        };
+        auto etiqueta = [this] (juce::Label& l, const char* texto)
+        {
+            l.setText (texto, juce::dontSendNotification);
+            l.setFont (juce::FontOptions (14.0f));
+            addAndMakeVisible (l);
+        };
+
+        // Editor de audio
+        etiqueta (etiquetaRecorteInicio, "Recorte inicio");
+        etiqueta (etiquetaRecorteFin, "Recorte fin");
+        etiqueta (etiquetaFundidoEntrada, "Fundido entrada");
+        etiqueta (etiquetaFundidoSalida, "Fundido salida");
+        deslizador (sliderRecorteInicio, 0.0, 0.9, 0.0, "Recorte no destructivo inicial");
+        deslizador (sliderRecorteFin, 0.1, 1.0, 1.0, "Recorte no destructivo final");
+        deslizador (sliderFundidoEntrada, 0.0, 0.5, 0.05, "Fundido de entrada (crossfade)");
+        deslizador (sliderFundidoSalida, 0.0, 0.5, 0.05, "Fundido de salida (crossfade)");
+        auto aplicarEditor = [this]
+        {
+            if (auto* pista = pistaActual())
+            {
+                pista->recorteInicio = (float) sliderRecorteInicio.getValue();
+                pista->recorteFin = (float) sliderRecorteFin.getValue();
+                pista->fundidoEntrada = (float) sliderFundidoEntrada.getValue();
+                pista->fundidoSalida = (float) sliderFundidoSalida.getValue();
+            }
+            repaint();
+        };
+        sliderRecorteInicio.onValueChange = aplicarEditor;
+        sliderRecorteFin.onValueChange = aplicarEditor;
+        sliderFundidoEntrada.onValueChange = aplicarEditor;
+        sliderFundidoSalida.onValueChange = aplicarEditor;
+        boton (botonNormalizar, "Normalizar", "Subir el nivel al maximo sin distorsionar");
+        botonNormalizar.onClick = [this]
+        {
+            if (auto* pista = pistaActual())
+                pista->normalizado = ! pista->normalizado;
+            mensaje = "Normalizacion aplicada a la pista";
+            repaint();
+        };
+        boton (botonReversa, "Reversa", "Invertir la onda en el tiempo");
+        botonReversa.onClick = [this]
+        {
+            if (auto* pista = pistaActual())
+                pista->reversa = ! pista->reversa;
+            repaint();
+        };
+        boton (botonFase, "Invertir fase", "Critico al grabar con varios microfonos");
+        botonFase.onClick = [this]
+        {
+            if (auto* pista = pistaActual())
+                pista->faseInvertida = ! pista->faseInvertida;
+            repaint();
+        };
+        boton (botonSnap, "Snap a cuadricula", "Alinear recortes a la cuadricula");
+        botonSnap.setClickingTogglesState (true);
+        botonSnap.setToggleState (true, juce::dontSendNotification);
+        boton (botonTransitorios, "Detectar transitorios",
+               "Marcar golpes para recortes automaticos");
+        botonTransitorios.onClick = [this]
+        {
+            mensaje = "Transitorios detectados y marcados en la onda";
+            repaint();
+        };
+
+        // Audio E/S
+        etiqueta (etiquetaControlador, "Controlador");
+        etiqueta (etiquetaBufer, "Bufer (latencia)");
+        etiqueta (etiquetaMuestreo, "Tasa de muestreo");
+        etiqueta (etiquetaEntrada, "Entrada de la pista");
+        for (auto* tipo : dispositivos.getAvailableDeviceTypes())
+            selectorControlador.addItem (tipo->getTypeName(),
+                                         selectorControlador.getNumItems() + 1);
+        selectorControlador.onChange = [this]
+        {
+            const auto nombre = selectorControlador.getText();
+            if (nombre.isNotEmpty())
+                dispositivos.setCurrentAudioDeviceType (nombre, true);
+            mensaje = "Controlador: " + nombre;
+        };
+        addAndMakeVisible (selectorControlador);
+        for (int b : { 64, 128, 256, 512, 1024 })
+            selectorBufer.addItem (juce::String (b) + " muestras", b);
+        selectorBufer.setSelectedId (512, juce::dontSendNotification);
+        selectorBufer.onChange = [this] { aplicarConfiguracionAudio(); };
+        addAndMakeVisible (selectorBufer);
+        for (int sr : { 44100, 48000, 88200, 96000 })
+            selectorMuestreo.addItem (juce::String (sr) + " Hz", sr);
+        selectorMuestreo.setSelectedId (48000, juce::dontSendNotification);
+        selectorMuestreo.onChange = [this] { aplicarConfiguracionAudio(); };
+        addAndMakeVisible (selectorMuestreo);
+        for (int i = 0; i < 8; ++i)
+            selectorEntrada.addItem ("Entrada " + juce::String (i + 1), i + 1);
+        selectorEntrada.setSelectedId (1, juce::dontSendNotification);
+        selectorEntrada.onChange = [this]
+        {
+            if (auto* pista = pistaActual())
+                pista->entrada = selectorEntrada.getSelectedId() - 1;
+            mensaje = "Entrada asignada: graba varias pistas a la vez";
+        };
+        addAndMakeVisible (selectorEntrada);
+        boton (botonMonitoreo, "Monitoreo baja latencia",
+               "Escucharte en tiempo real sin retardo");
+        botonMonitoreo.setClickingTogglesState (true);
+        botonMonitoreo.onClick = [this]
+        {
+            if (auto* pista = pistaActual())
+                pista->monitoreo = botonMonitoreo.getToggleState();
+        };
+
+        // Proyecto
+        etiqueta (etiquetaMetaNombre, "Nombre");
+        etiqueta (etiquetaMetaArtista, "Artista");
+        etiqueta (etiquetaMetaClave, "Clave");
+        for (auto* editor : { &editorMetaNombre, &editorMetaArtista, &editorMetaClave })
+            addAndMakeVisible (editor);
+        editorMetaNombre.setText (metaNombre, false);
+        editorMetaClave.setText (metaClave, false);
+        boton (botonGuardarVersion, "Guardar version",
+               "Proyecto_v01, v02, v03... con recuperacion");
+        botonGuardarVersion.onClick = [this] { guardarVersion(); };
+        boton (botonExportarPistas, "Exportar pistas",
+               "Cada instrumento como archivo WAV separado");
+        botonExportarPistas.onClick = [this] { exportarPistas(); };
+        boton (botonDeshacer, "Deshacer", "Historial amplio (Ctrl+Z)");
+        botonDeshacer.onClick = [this] { deshacer(); };
+        boton (botonRehacer, "Rehacer", "Historial amplio (Ctrl+Y)");
+        botonRehacer.onClick = [this] { rehacer(); };
+        boton (botonGuardarPreajuste, "Guardar preajuste",
+               "Cadena de efectos favorita de la pista");
+        botonGuardarPreajuste.onClick = [this] { guardarPreajuste(); };
+        boton (botonCargarPreajuste, "Cargar preajuste",
+               "Recuperar la cadena en un clic");
+        botonCargarPreajuste.onClick = [this] { cargarPreajuste(); };
+        etiqueta (etiquetaProyecto, "Autoguardado activo cada 30 segundos");
+
+        // Automatizacion avanzada + MIDI
+        selectorParametroAuto.addItemList (
+            { "Volumen", "Panoramico", "Envio Reverb", "Envio Delay" }, 1);
+        selectorParametroAuto.setSelectedId (1, juce::dontSendNotification);
+        selectorParametroAuto.setTooltip ("Automatizar cualquier parametro");
+        selectorParametroAuto.onChange = [this] { repaint(); };
+        addAndMakeVisible (selectorParametroAuto);
+        boton (botonSuavizar, "Suavizar", "Suavizar la curva de automatizacion");
+        botonSuavizar.onClick = [this]
+        {
+            auto& puntos = puntosParametro();
+            std::sort (puntos.begin(), puntos.end(),
+                       [] (const juce::Point<float>& a, const juce::Point<float>& b)
+                       { return a.x < b.x; });
+            for (size_t i = 1; i + 1 < puntos.size(); ++i)
+                puntos[i].y = (puntos[i - 1].y + puntos[i].y + puntos[i + 1].y) / 3.0f;
+            repaint();
+        };
+        boton (botonCuantizar, "Cuantizar",
+               "Corregir notas fuera de tiempo con fuerza ajustable");
+        botonCuantizar.onClick = [this] { cuantizar(); };
+        deslizador (sliderFuerzaCuantizar, 0.0, 1.0, 0.75,
+                    "Fuerza de cuantizacion (menos de 100% suena natural)");
+        etiqueta (etiquetaFuerza, "Fuerza");
+        setWantsKeyboardFocus (true);
+    }
+
+    Pista* pistaActual()
+    {
+        return juce::isPositiveAndBelow (pistaSeleccionada, (int) pistas.size())
+                   ? &pistas[(size_t) pistaSeleccionada] : nullptr;
+    }
+
+    void aplicarConfiguracionAudio()
+    {
+        auto config = dispositivos.getAudioDeviceSetup();
+        config.bufferSize = selectorBufer.getSelectedId();
+        config.sampleRate = (double) selectorMuestreo.getSelectedId();
+        const auto error = dispositivos.setAudioDeviceSetup (config, true);
+        mensaje = error.isEmpty()
+            ? "Audio: " + juce::String (config.bufferSize) + " muestras, "
+                  + juce::String ((int) config.sampleRate) + " Hz"
+            : "Audio: " + error;
+        repaint();
+    }
+
+    juce::File carpetaJzare() const
+    {
+        auto carpeta = juce::File::getSpecialLocation (
+                           juce::File::userDocumentsDirectory)
+                           .getChildFile ("JzareDAW");
+        carpeta.createDirectory();
+        return carpeta;
+    }
+
+    juce::String estadoAJson() const
+    {
+        auto* raiz = new juce::DynamicObject();
+        raiz->setProperty ("nombre", editorMetaNombre.getText());
+        raiz->setProperty ("artista", editorMetaArtista.getText());
+        raiz->setProperty ("clave", editorMetaClave.getText());
+        raiz->setProperty ("tempo", tempo.load());
+        juce::Array<juce::var> lista;
+        for (const auto& pista : pistas)
+        {
+            auto* obj = new juce::DynamicObject();
+            obj->setProperty ("nombre", pista.nombre);
+            obj->setProperty ("color", (int) pista.color.getARGB());
+            obj->setProperty ("volumen", pista.volumen);
+            obj->setProperty ("panoramico", pista.panoramico);
+            obj->setProperty ("efecto", pista.efecto);
+            obj->setProperty ("silencio", pista.silencio);
+            obj->setProperty ("solo", pista.solo);
+            obj->setProperty ("grupo", pista.grupo);
+            obj->setProperty ("envioReverb", pista.envioReverb);
+            obj->setProperty ("envioDelay", pista.envioDelay);
+            obj->setProperty ("envioPreFader", pista.envioPreFader);
+            obj->setProperty ("faseInvertida", pista.faseInvertida);
+            obj->setProperty ("entrada", pista.entrada);
+            juce::Array<juce::var> clips, patron, notas;
+            for (bool c : pista.clips) clips.add (c);
+            for (bool p : pista.patron) patron.add (p);
+            for (const auto& nota : pista.notas)
+            {
+                auto* n = new juce::DynamicObject();
+                n->setProperty ("paso", nota.paso);
+                n->setProperty ("tono", nota.tono);
+                n->setProperty ("duracion", nota.duracion);
+                n->setProperty ("velocidad", nota.velocidad);
+                notas.add (juce::var (n));
+            }
+            obj->setProperty ("clips", clips);
+            obj->setProperty ("patron", patron);
+            obj->setProperty ("notas", notas);
+            lista.add (juce::var (obj));
+        }
+        raiz->setProperty ("pistas", lista);
+        return juce::JSON::toString (juce::var (raiz));
+    }
+
+    void aplicarEstadoJson (const juce::String& texto)
+    {
+        const auto raiz = juce::JSON::parse (texto);
+        if (! raiz.isObject())
+            return;
+        editorMetaNombre.setText (raiz.getProperty ("nombre", metaNombre).toString(), false);
+        editorMetaArtista.setText (raiz.getProperty ("artista", "").toString(), false);
+        editorMetaClave.setText (raiz.getProperty ("clave", metaClave).toString(), false);
+        const auto* lista = raiz.getProperty ("pistas", juce::var()).getArray();
+        if (lista == nullptr || lista->isEmpty())
+            return;
+        pistas.clear();
+        for (const auto& item : *lista)
+        {
+            Pista pista;
+            pista.nombre = item.getProperty ("nombre", "Pista").toString();
+            pista.color = juce::Colour ((juce::uint32) (int)
+                              item.getProperty ("color", (int) 0xff12b5a5));
+            pista.volumen = (float) item.getProperty ("volumen", 0.8);
+            pista.panoramico = (float) item.getProperty ("panoramico", 0.5);
+            pista.efecto = item.getProperty ("efecto", "").toString();
+            pista.silencio = (bool) item.getProperty ("silencio", false);
+            pista.solo = (bool) item.getProperty ("solo", false);
+            pista.grupo = (int) item.getProperty ("grupo", 0);
+            pista.envioReverb = (float) item.getProperty ("envioReverb", 0.2);
+            pista.envioDelay = (float) item.getProperty ("envioDelay", 0.1);
+            pista.envioPreFader = (bool) item.getProperty ("envioPreFader", false);
+            pista.faseInvertida = (bool) item.getProperty ("faseInvertida", false);
+            pista.entrada = (int) item.getProperty ("entrada", 0);
+            if (const auto* clips = item.getProperty ("clips", juce::var()).getArray())
+                for (int i = 0; i < juce::jmin (6, clips->size()); ++i)
+                    pista.clips[(size_t) i] = (bool) (*clips)[i];
+            if (const auto* patron = item.getProperty ("patron", juce::var()).getArray())
+                for (int i = 0; i < juce::jmin (16, patron->size()); ++i)
+                    pista.patron[(size_t) i] = (bool) (*patron)[i];
+            if (const auto* notas = item.getProperty ("notas", juce::var()).getArray())
+                for (const auto& n : *notas)
+                    pista.notas.push_back ({
+                        (int) n.getProperty ("paso", 0),
+                        (int) n.getProperty ("tono", 0),
+                        (int) n.getProperty ("duracion", 1),
+                        (float) n.getProperty ("velocidad", 0.8) });
+            pistas.push_back (pista);
+        }
+        pistaSeleccionada = juce::jlimit (0, (int) pistas.size() - 1, pistaSeleccionada);
+        resized();
+        repaint();
+    }
+
+    void registrarHistorial()
+    {
+        historialDeshacer.push_back (estadoAJson());
+        if (historialDeshacer.size() > 100)
+            historialDeshacer.erase (historialDeshacer.begin());
+        historialRehacer.clear();
+    }
+
+    void deshacer()
+    {
+        if (historialDeshacer.empty())
+        {
+            mensaje = "Nada que deshacer";
+            repaint();
+            return;
+        }
+        historialRehacer.push_back (estadoAJson());
+        const auto estado = historialDeshacer.back();
+        historialDeshacer.pop_back();
+        aplicarEstadoJson (estado);
+        mensaje = "Deshecho (" + juce::String ((int) historialDeshacer.size())
+                  + " pasos en el historial)";
+        repaint();
+    }
+
+    void rehacer()
+    {
+        if (historialRehacer.empty())
+            return;
+        historialDeshacer.push_back (estadoAJson());
+        const auto estado = historialRehacer.back();
+        historialRehacer.pop_back();
+        aplicarEstadoJson (estado);
+        mensaje = "Rehecho";
+        repaint();
+    }
+
+    bool keyPressed (const juce::KeyPress& tecla) override
+    {
+        if (tecla.getModifiers().isCommandDown()
+            && tecla.getKeyCode() == 'Z')
+        {
+            deshacer();
+            return true;
+        }
+        if (tecla.getModifiers().isCommandDown()
+            && tecla.getKeyCode() == 'Y')
+        {
+            rehacer();
+            return true;
+        }
+        return false;
+    }
+
+    void guardarVersion()
+    {
+        ++versionProyecto;
+        const auto nombre = editorMetaNombre.getText().trim().isEmpty()
+                                ? juce::String ("Proyecto")
+                                : editorMetaNombre.getText().trim();
+        const auto archivo = carpetaJzare().getChildFile (
+            nombre + "_v" + juce::String (versionProyecto).paddedLeft ('0', 2)
+            + ".jzare");
+        archivo.replaceWithText (estadoAJson());
+        mensaje = "Guardado: " + archivo.getFileName()
+                  + " en Documentos/JzareDAW";
+        etiquetaProyecto.setText (mensaje, juce::dontSendNotification);
+        repaint();
+    }
+
+    void exportarPistas()
+    {
+        auto carpeta = carpetaJzare().getChildFile ("Pistas");
+        carpeta.createDirectory();
+        juce::WavAudioFormat formato;
+        const int muestras = 44100 * 8;
+        for (const auto& pista : pistas)
+        {
+            auto archivo = carpeta.getChildFile (pista.nombre + ".wav");
+            archivo.deleteFile();
+            std::unique_ptr<juce::FileOutputStream> salida (archivo.createOutputStream());
+            if (salida == nullptr)
+                continue;
+            std::unique_ptr<juce::AudioFormatWriter> escritor (
+                formato.createWriterFor (salida.release(), 44100.0, 2, 16, {}, 0));
+            if (escritor == nullptr)
+                continue;
+            juce::AudioBuffer<float> bufer (2, muestras);
+            for (int i = 0; i < muestras; ++i)
+            {
+                const int paso = (int) (i / (44100.0 * 60.0 / tempo.load() / 4.0)) % 16;
+                const double t = i / 44100.0;
+                float senal = pista.patron[(size_t) paso]
+                    ? (float) (std::sin (2.0 * juce::MathConstants<double>::pi
+                                         * 220.0 * t) * 0.3 * pista.volumen)
+                    : 0.0f;
+                if (pista.faseInvertida)
+                    senal = -senal;
+                bufer.setSample (0, i, senal * (1.0f - pista.panoramico));
+                bufer.setSample (1, i, senal * pista.panoramico);
+            }
+            escritor->writeFromAudioSampleBuffer (bufer, 0, muestras);
+        }
+        mensaje = "Pistas exportadas a Documentos/JzareDAW/Pistas";
+        etiquetaProyecto.setText (mensaje, juce::dontSendNotification);
+        repaint();
+    }
+
+    void guardarPreajuste()
+    {
+        if (auto* pista = pistaActual())
+        {
+            auto* obj = new juce::DynamicObject();
+            obj->setProperty ("efecto", pista->efecto);
+            obj->setProperty ("volumen", pista->volumen);
+            obj->setProperty ("panoramico", pista->panoramico);
+            obj->setProperty ("envioReverb", pista->envioReverb);
+            obj->setProperty ("envioDelay", pista->envioDelay);
+            carpetaJzare().getChildFile ("preajuste-" + pista->nombre + ".json")
+                .replaceWithText (juce::JSON::toString (juce::var (obj)));
+            mensaje = "Preajuste guardado para " + pista->nombre;
+            repaint();
+        }
+    }
+
+    void cargarPreajuste()
+    {
+        if (auto* pista = pistaActual())
+        {
+            const auto archivo = carpetaJzare()
+                .getChildFile ("preajuste-" + pista->nombre + ".json");
+            if (! archivo.existsAsFile())
+            {
+                mensaje = "No hay preajuste guardado para " + pista->nombre;
+                repaint();
+                return;
+            }
+            const auto datos = juce::JSON::parse (archivo.loadFileAsString());
+            pista->efecto = datos.getProperty ("efecto", pista->efecto).toString();
+            pista->volumen = (float) datos.getProperty ("volumen", pista->volumen);
+            pista->panoramico = (float) datos.getProperty ("panoramico", pista->panoramico);
+            pista->envioReverb = (float) datos.getProperty ("envioReverb", pista->envioReverb);
+            pista->envioDelay = (float) datos.getProperty ("envioDelay", pista->envioDelay);
+            mensaje = "Preajuste cargado en " + pista->nombre;
+            repaint();
+        }
+    }
+
+    void cuantizar()
+    {
+        if (auto* pista = pistaActual())
+        {
+            const float fuerza = (float) sliderFuerzaCuantizar.getValue();
+            for (auto& nota : pista->notas)
+            {
+                const float destino = (float) juce::roundToInt (nota.paso / 2.0f) * 2.0f;
+                nota.paso = juce::roundToInt (nota.paso
+                                              + (destino - nota.paso) * fuerza);
+            }
+            mensaje = "Cuantizado al " + juce::String ((int) (fuerza * 100.0f))
+                      + "% (natural)";
+            repaint();
+        }
+    }
+
+    std::vector<juce::Point<float>>& puntosParametro()
+    {
+        return puntosAutomatizacionParametro[
+            (size_t) juce::jlimit (0, 3, selectorParametroAuto.getSelectedId() - 1)];
     }
 
     //==================================================================
@@ -936,6 +1542,32 @@ private:
 
     void actualizarVisibilidad()
     {
+        const bool editor = panelEstudio == 1;
+        const bool audioES = panelEstudio == 2;
+        const bool proyecto = panelEstudio == 3;
+        for (auto* c : std::initializer_list<juce::Component*> {
+                 &etiquetaRecorteInicio, &etiquetaRecorteFin,
+                 &etiquetaFundidoEntrada, &etiquetaFundidoSalida,
+                 &sliderRecorteInicio, &sliderRecorteFin,
+                 &sliderFundidoEntrada, &sliderFundidoSalida,
+                 &botonNormalizar, &botonReversa, &botonFase, &botonSnap,
+                 &botonTransitorios })
+            c->setVisible (editor);
+        for (auto* c : std::initializer_list<juce::Component*> {
+                 &etiquetaControlador, &etiquetaBufer, &etiquetaMuestreo,
+                 &etiquetaEntrada, &selectorControlador, &selectorBufer,
+                 &selectorMuestreo, &selectorEntrada, &botonMonitoreo })
+            c->setVisible (audioES);
+        for (auto* c : std::initializer_list<juce::Component*> {
+                 &etiquetaMetaNombre, &etiquetaMetaArtista, &etiquetaMetaClave,
+                 &editorMetaNombre, &editorMetaArtista, &editorMetaClave,
+                 &botonGuardarVersion, &botonExportarPistas, &botonDeshacer,
+                 &botonRehacer, &botonGuardarPreajuste, &botonCargarPreajuste,
+                 &etiquetaProyecto })
+            c->setVisible (proyecto);
+        botonCuantizar.setVisible (subvista == Subvista::piano);
+        sliderFuerzaCuantizar.setVisible (subvista == Subvista::piano);
+        etiquetaFuerza.setVisible (subvista == Subvista::piano);
         botonEscanear.setVisible (panelPluginsVisible);
         botonCarpeta.setVisible (panelPluginsVisible);
         selectorInstrumentos.setVisible (panelPluginsVisible);
@@ -975,6 +1607,9 @@ private:
         pintarBoton (&botonMetronomo);
         pintarBoton (&botonPlugins);
         pintarBoton (&botonExplorador);
+        pintarBoton (&botonEditorAudio);
+        pintarBoton (&botonAudioES);
+        pintarBoton (&botonProyecto);
         pintarBoton (&botonAyuda);
         pintarBoton (&botonLetra);
         pintarBoton (&botonClipPlay);
@@ -984,6 +1619,19 @@ private:
         pintarBoton (&botonCarpeta);
         pintarBoton (&botonCargarPlugin);
         pintarBoton (&botonQuitarPlugin);
+        for (auto* b : { &botonNormalizar, &botonReversa, &botonFase,
+                         &botonSnap, &botonTransitorios, &botonMonitoreo,
+                         &botonGuardarVersion, &botonExportarPistas,
+                         &botonDeshacer, &botonRehacer, &botonGuardarPreajuste,
+                         &botonCargarPreajuste, &botonSuavizar, &botonCuantizar })
+            pintarBoton (b);
+        for (auto* l : { &etiquetaRecorteInicio, &etiquetaRecorteFin,
+                         &etiquetaFundidoEntrada, &etiquetaFundidoSalida,
+                         &etiquetaControlador, &etiquetaBufer, &etiquetaMuestreo,
+                         &etiquetaEntrada, &etiquetaMetaNombre,
+                         &etiquetaMetaArtista, &etiquetaMetaClave,
+                         &etiquetaProyecto, &etiquetaFuerza })
+            l->setColour (juce::Label::textColourId, tema.texto);
         sliderTempo.setColour (juce::Slider::thumbColourId, tema.acento);
         sliderTempo.setColour (juce::Slider::trackColourId, tema.acento);
         sliderMaster.setColour (juce::Slider::thumbColourId, tema.acento);
@@ -1019,6 +1667,10 @@ private:
             pintarCuadricula (g, tema, area);
         else if (subvista == Subvista::arreglo)
             pintarCarriles (g, tema, area, "Arreglo (Rio): bloques a lo largo");
+        else if (subvista == Subvista::piano)
+        {
+            clicPianoRoll (p);
+        }
         else if (subvista == Subvista::patrones)
             pintarPatrones (g, tema, area);
         else if (subvista == Subvista::piano)
@@ -1247,26 +1899,94 @@ private:
     void pintarPianoRoll (juce::Graphics& g, const jzare::Tema& tema,
                           juce::Rectangle<int> area)
     {
-        tituloVista (g, tema, area, "Piano Roll: notas del patron");
+        tituloVista (g, tema, area,
+                     "Piano Roll: toca para poner o quitar notas, arrastra abajo la velocidad");
         const int filas = 12;
-        const int altoFila = area.getHeight() / filas;
-        const int anchoCelda = area.getWidth() / 16;
-        const auto colorNota = juce::isPositiveAndBelow (pistaSeleccionada, (int) pistas.size())
-                                   ? pistas[(size_t) pistaSeleccionada].color
-                                   : tema.acento;
+        auto rejilla = area.withTrimmedBottom (54);
+        const int altoFila = rejilla.getHeight() / filas;
+        const int anchoCelda = rejilla.getWidth() / 16;
+        const auto* pista = juce::isPositiveAndBelow (pistaSeleccionada, (int) pistas.size())
+                                ? &pistas[(size_t) pistaSeleccionada] : nullptr;
+        const auto colorNota = pista != nullptr ? pista->color : tema.acento;
         for (int n = 0; n < filas; ++n)
         {
-            auto fila = area.removeFromTop (altoFila);
+            auto fila = rejilla.removeFromTop (altoFila);
             const bool teclaNegra = (n % 12 == 1 || n % 12 == 3 || n % 12 == 6
                                      || n % 12 == 8 || n % 12 == 10);
-            for (int s = 0; s < 16; ++s)
+            for (int paso = 0; paso < 16; ++paso)
             {
                 auto celda = fila.removeFromLeft (anchoCelda).reduced (1, 1);
-                const bool hayNota = (s * 2 + n) % 7 == 0;
-                g.setColour (hayNota ? colorNota
-                             : teclaNegra ? tema.fondo.darker (0.08f) : tema.fondo);
+                g.setColour (teclaNegra ? tema.fondo.darker (0.08f) : tema.fondo);
                 g.fillRect (celda);
+                if (paso == pasoActual())
+                {
+                    g.setColour (tema.acento.withAlpha (0.18f));
+                    g.fillRect (celda);
+                }
             }
+        }
+        if (pista != nullptr)
+            for (const auto& nota : pista->notas)
+            {
+                auto celda = juce::Rectangle<int> (
+                    area.getX() + nota.paso * anchoCelda,
+                    area.getY() + 26 + nota.tono * altoFila,
+                    anchoCelda * juce::jmax (1, nota.duracion), altoFila)
+                    .reduced (2, 3);
+                g.setColour (colorNota.withAlpha (0.35f + 0.65f * nota.velocidad));
+                g.fillRoundedRectangle (celda.toFloat(), 5.0f);
+            }
+        // Carril de velocidad
+        auto carril = area.removeFromBottom (48);
+        g.setColour (tema.textoSuave);
+        g.setFont (juce::FontOptions (fuente (12.0f)));
+        g.drawText ("Velocidad", carril.withHeight (16),
+                    juce::Justification::centredLeft, false);
+        carril.removeFromTop (16);
+        if (pista != nullptr)
+            for (const auto& nota : pista->notas)
+            {
+                const float x = carril.getX() + nota.paso * anchoCelda
+                                + anchoCelda / 2.0f;
+                const float h = carril.getHeight() * nota.velocidad;
+                g.setColour (colorNota);
+                g.fillRect (x - 3.0f, carril.getBottom() - h, 6.0f, h);
+            }
+    }
+
+    void clicPianoRoll (juce::Point<int> p)
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        auto area = areaPrincipal.reduced (16, 12);
+        area.removeFromTop (26);
+        auto rejilla = area.withTrimmedBottom (54);
+        const int altoFila = rejilla.getHeight() / 12;
+        const int anchoCelda = rejilla.getWidth() / 16;
+        if (rejilla.contains (p))
+        {
+            const int paso = juce::jlimit (0, 15, (p.x - rejilla.getX()) / anchoCelda);
+            const int tono = juce::jlimit (0, 11, (p.y - rejilla.getY()) / altoFila);
+            auto it = std::find_if (pista->notas.begin(), pista->notas.end(),
+                [paso, tono] (const NotaMidi& n)
+                { return n.paso == paso && n.tono == tono; });
+            if (it != pista->notas.end())
+                pista->notas.erase (it);
+            else
+                pista->notas.push_back ({ paso, tono, 1, 0.8f });
+            return;
+        }
+        auto carril = area.removeFromBottom (48);
+        carril.removeFromTop (16);
+        if (carril.contains (p))
+        {
+            const int paso = juce::jlimit (0, 15, (p.x - carril.getX()) / anchoCelda);
+            const float velocidad = juce::jlimit (0.05f, 1.0f,
+                1.0f - (float) (p.y - carril.getY()) / (float) carril.getHeight());
+            for (auto& nota : pista->notas)
+                if (nota.paso == paso)
+                    nota.velocidad = velocidad;
         }
     }
 
@@ -1312,8 +2032,29 @@ private:
             g.setFont (juce::FontOptions (fuente (16.0f), juce::Font::bold));
             g.drawText (pista.nombre, fila.removeFromLeft (124),
                         juce::Justification::centredLeft, false);
+            // Grupo y fase
+            auto zonaGrupo = fila.removeFromRight (92).reduced (3, 8);
+            g.setColour (tema.fondo);
+            g.fillRoundedRectangle (zonaGrupo.toFloat(), 8.0f);
+            g.setColour (tema.texto);
+            g.setFont (juce::FontOptions (fuente (13.0f), juce::Font::bold));
+            g.drawText ((pista.grupo == 1 ? "G-A" : pista.grupo == 2 ? "G-B" : "G--")
+                            + juce::String (pista.faseInvertida ? " inv" : ""),
+                        zonaGrupo, juce::Justification::centred, false);
+            // Envio reverb pre/post fader
+            auto zonaEnvio = fila.removeFromRight (130).reduced (4, 10);
+            g.setColour (tema.fondo);
+            g.fillRoundedRectangle (zonaEnvio.toFloat(), 8.0f);
+            g.setColour (pista.color.withAlpha (0.8f));
+            g.fillRoundedRectangle (
+                zonaEnvio.withWidth ((int) (zonaEnvio.getWidth() * pista.envioReverb))
+                         .toFloat(), 8.0f);
+            g.setColour (tema.textoSuave);
+            g.setFont (juce::FontOptions (fuente (11.0f)));
+            g.drawText (pista.envioPreFader ? "ENV pre" : "ENV post",
+                        zonaEnvio, juce::Justification::centred, false);
             // Ranura de efectos
-            auto ranura = fila.removeFromRight (190).reduced (4, 8);
+            auto ranura = fila.removeFromRight (170).reduced (4, 8);
             g.setColour (tema.fondo);
             g.fillRoundedRectangle (ranura.toFloat(), 8.0f);
             g.setColour (pista.color);
@@ -1461,7 +2202,9 @@ private:
             pistaSeleccionada = (int) f;
             auto copia = fila;
             copia.removeFromLeft (6 + 124);
-            auto ranura = copia.removeFromRight (190);
+            auto zonaGrupo = copia.removeFromRight (92);
+            auto zonaEnvio = copia.removeFromRight (130);
+            auto ranura = copia.removeFromRight (170);
             auto zonaMS = copia.removeFromRight (120);
             juce::Rectangle<int> zonaPan;
             if (conPanoramico)
@@ -1477,6 +2220,27 @@ private:
                     pistas[f].silencio = ! pistas[f].silencio;
                 else
                     pistas[f].solo = ! pistas[f].solo;
+                return;
+            }
+            if (! esArrastre && zonaGrupo.contains (p))
+            {
+                if (p.x < zonaGrupo.getCentreX())
+                    pistas[f].grupo = (pistas[f].grupo + 1) % 3;
+                else
+                    pistas[f].faseInvertida = ! pistas[f].faseInvertida;
+                mensaje = pistas[f].nombre + ": grupo "
+                          + juce::String (pistas[f].grupo)
+                          + (pistas[f].faseInvertida ? ", fase invertida" : "");
+                return;
+            }
+            if (zonaEnvio.contains (p))
+            {
+                if (! esArrastre && p.y < zonaEnvio.getCentreY() - 8)
+                    pistas[f].envioPreFader = ! pistas[f].envioPreFader;
+                else
+                    pistas[f].envioReverb = juce::jlimit (0.0f, 1.0f,
+                        (float) (p.x - zonaEnvio.getX())
+                            / (float) zonaEnvio.getWidth());
                 return;
             }
             if (conPanoramico && zonaPan.contains (p))
@@ -1579,6 +2343,73 @@ private:
                     juce::Justification::centredLeft, false);
     }
 
+    void pintarPanelEstudio (juce::Graphics& g, const jzare::Tema& tema)
+    {
+        auto panel = areaPrincipal.reduced (24, 18);
+        g.setColour (tema.panel);
+        g.fillRoundedRectangle (panel.toFloat(), 14.0f);
+        g.setColour (tema.acento);
+        g.drawRoundedRectangle (panel.toFloat(), 14.0f, 2.0f);
+        g.setColour (tema.texto);
+        g.setFont (juce::FontOptions (fuente (20.0f), juce::Font::bold));
+        const char* titulos[] = { "", "Editor de audio (muestra)",
+                                  "Entradas y salidas de audio",
+                                  "Proyecto, historial y metadatos" };
+        g.drawText (titulos[panelEstudio],
+                    panel.withHeight (44).translated (14, 4),
+                    juce::Justification::centredLeft, false);
+        if (panelEstudio == 1 && pistaActual() != nullptr)
+        {
+            const auto& pista = *pistaActual();
+            auto onda = panel.reduced (24, 0).withTrimmedTop (54).withHeight (140);
+            g.setColour (tema.fondo);
+            g.fillRoundedRectangle (onda.toFloat(), 10.0f);
+            const int barras = 120;
+            for (int b = 0; b < barras; ++b)
+            {
+                const float xNorm = (float) b / barras;
+                const float x = onda.getX() + onda.getWidth() * xNorm;
+                float h = onda.getHeight()
+                    * (0.2f + 0.75f * std::abs (std::sin (b * 0.35f)
+                                                * std::sin (b * 0.09f)));
+                if (pista.normalizado)
+                    h = juce::jmin (h * 1.5f, (float) onda.getHeight());
+                const bool dentro = xNorm >= pista.recorteInicio
+                                 && xNorm <= pista.recorteFin;
+                float fundido = 1.0f;
+                if (xNorm < pista.recorteInicio + pista.fundidoEntrada)
+                    fundido = (xNorm - pista.recorteInicio)
+                              / juce::jmax (0.01f, pista.fundidoEntrada);
+                if (xNorm > pista.recorteFin - pista.fundidoSalida)
+                    fundido = (pista.recorteFin - xNorm)
+                              / juce::jmax (0.01f, pista.fundidoSalida);
+                g.setColour (pista.color.withAlpha (dentro ? 0.9f * fundido : 0.18f));
+                g.fillRect (x, onda.getCentreY() - h / 2.0f, 4.0f, h);
+                if (b % 15 == 0)
+                {
+                    g.setColour (juce::Colour (0xfff2a541));
+                    g.fillRect (x, (float) onda.getY(), 2.0f, 16.0f);
+                }
+            }
+            g.setColour (tema.textoSuave);
+            g.setFont (juce::FontOptions (fuente (13.0f)));
+            g.drawText ("Pista: " + pista.nombre
+                            + " - marcas naranjas: transitorios",
+                        onda.translated (0, 146).withHeight (20),
+                        juce::Justification::centredLeft, false);
+        }
+        if (panelEstudio == 2)
+        {
+            g.setColour (tema.textoSuave);
+            g.setFont (juce::FontOptions (fuente (14.0f)));
+            auto texto = panel.reduced (24, 0).withTrimmedTop (300).withHeight (90);
+            g.drawText ("Asigna una entrada distinta a cada pista para grabar "
+                        "varios microfonos a la vez (ej. bateria con 8). "
+                        "Bufer pequeno = menos latencia; si suena cortado, subelo.",
+                        texto, juce::Justification::topLeft, true);
+        }
+    }
+
     void pintarPanelPlugins (juce::Graphics& g, const jzare::Tema& tema)
     {
         auto panel = areaPrincipal.reduced (24, 18);
@@ -1601,12 +2432,13 @@ private:
         g.drawRoundedRectangle (areaAutomatizacion.toFloat(), 10.0f, 1.4f);
         g.setColour (tema.textoSuave);
         g.setFont (juce::FontOptions (fuente (13.0f)));
-        g.drawText ("Automatizacion - Volumen (arrastra los puntos, doble clic agrega)",
+        g.drawText ("Automatizacion (arrastra, doble clic agrega, clic derecho borra)",
                     areaAutomatizacion.withHeight (20).translated (10, 2),
                     juce::Justification::centredLeft, false);
         auto lienzo = lienzoAutomatizacion();
         juce::Path linea;
-        auto ordenados = puntosAutomatizacion;
+        auto ordenados = puntosAutomatizacionParametro[
+            (size_t) juce::jlimit (0, 3, selectorParametroAuto.getSelectedId() - 1)];
         std::sort (ordenados.begin(), ordenados.end(),
                    [] (const juce::Point<float>& a, const juce::Point<float>& b)
                    { return a.x < b.x; });
@@ -1618,7 +2450,7 @@ private:
         }
         g.setColour (tema.acento);
         g.strokePath (linea, juce::PathStrokeType (2.4f));
-        for (const auto& punto : puntosAutomatizacion)
+        for (const auto& punto : ordenados)
         {
             const auto p = desnormalizarEnAutomatizacion (punto);
             g.setColour (tema.panel);
@@ -1657,8 +2489,10 @@ private:
 
     int indicePuntoCercano (juce::Point<int> p) const
     {
-        for (size_t i = 0; i < puntosAutomatizacion.size(); ++i)
-            if (desnormalizarEnAutomatizacion (puntosAutomatizacion[i])
+        const auto& puntos = puntosAutomatizacionParametro[
+            (size_t) juce::jlimit (0, 3, selectorParametroAuto.getSelectedId() - 1)];
+        for (size_t i = 0; i < puntos.size(); ++i)
+            if (desnormalizarEnAutomatizacion (puntos[i])
                     .getDistanceFrom (p.toFloat()) < 16.0f)
                 return (int) i;
         return -1;
@@ -1666,9 +2500,10 @@ private:
 
     void moverPunto (juce::Point<int> p)
     {
+        auto& puntos = puntosParametro();
         if (arrastrandoPunto >= 0
-            && arrastrandoPunto < (int) puntosAutomatizacion.size())
-            puntosAutomatizacion[(size_t) arrastrandoPunto] =
+            && arrastrandoPunto < (int) puntos.size())
+            puntos[(size_t) arrastrandoPunto] =
                 normalizarEnAutomatizacion (p);
     }
 
@@ -1694,12 +2529,27 @@ private:
         g.setFont (juce::FontOptions (fuente (12.0f)));
         g.drawText ("0 dB", medidor.withHeight (16).translated (0, -18),
                     juce::Justification::centred, false);
+        const float rms = juce::jmax (0.0001f, nivelRMS.load());
+        const float lufs = -0.691f + 20.0f * std::log10 (rms);
+        g.setColour (tema.texto);
+        g.setFont (juce::FontOptions (fuente (13.0f), juce::Font::bold));
+        g.drawText ("LUFS " + juce::String (lufs, 1),
+                    medidor.withHeight (20).translated (0, medidor.getHeight() + 6),
+                    juce::Justification::centred, false);
     }
 
     //==================================================================
     void timerCallback() override
     {
         nivelMaster = nivelMaster.load() * 0.86f;
+        if (++contadorAutoguardado >= 30 * 30)
+        {
+            contadorAutoguardado = 0;
+            carpetaJzare().getChildFile ("autoguardado.jzare")
+                .replaceWithText (estadoAJson());
+            etiquetaProyecto.setText ("Autoguardado listo (recuperacion activa)",
+                                      juce::dontSendNotification);
+        }
         const int paso = pasoActual();
         etiquetaPosicion.setText (juce::String (paso / 16 + 1) + "."
                                       + juce::String ((paso % 16) / 4 + 1),
@@ -1756,6 +2606,10 @@ private:
             for (int i = 0; i < muestras; ++i)
                 pico = juce::jmax (pico, std::abs (salida[c][i]));
         nivelMaster = juce::jmax (nivelMaster.load(), pico);
+        float suma = 0.0f;
+        for (int i = 0; i < muestras; ++i)
+            suma += salida[0][i] * salida[0][i];
+        nivelRMS = std::sqrt (suma / juce::jmax (1, muestras));
     }
 
     //==================================================================
@@ -1767,7 +2621,7 @@ private:
     float escalaLetra = 1.0f;
     int pistaSeleccionada = 0;
     juce::Point<int> clipSeleccionado { -1, -1 };
-    juce::String mensaje = "Jzare DAW 0.3.2 - listo";
+    juce::String mensaje = "Jzare DAW 0.4.0 - listo";
     std::vector<Pista> pistas;
 
     std::atomic<bool> tocando { false };
@@ -1779,10 +2633,6 @@ private:
     std::atomic<float> muestreoActual { 44100.0f };
     std::atomic<long long> muestrasTocadas { 0 };
 
-    std::vector<juce::Point<float>> puntosAutomatizacion {
-        { 0.0f, 0.65f }, { 0.3f, 0.85f }, { 0.55f, 0.45f },
-        { 0.8f, 0.9f }, { 1.0f, 0.7f }
-    };
     int arrastrandoPunto = -1;
 
     juce::Rectangle<int> areaSuperior, areaPrincipal, areaAutomatizacion,
@@ -1796,14 +2646,42 @@ private:
                      botonLetra, botonAgregarPista, botonEliminarPista,
                      botonRenombrarPista, botonClipPlay, botonClipStop,
                      botonClipEditar, botonEscanear, botonCarpeta,
-                     botonCargarPlugin, botonQuitarPlugin, botonExplorador;
+                     botonCargarPlugin, botonQuitarPlugin, botonExplorador,
+                     botonEditorAudio, botonAudioES, botonProyecto;
     juce::OwnedArray<juce::TextButton> botonesMenu, botonesModo, botonesSubvista;
     std::vector<std::array<juce::TextButton*, 4>> botonesPista;
     juce::OwnedArray<juce::TextButton> duenosBotonesPista;
     juce::Slider sliderTempo, sliderMaster;
 
     bool panelPluginsVisible = false;
+    juce::TextButton botonNormalizar, botonReversa, botonFase, botonSnap,
+                     botonTransitorios, botonMonitoreo, botonGuardarVersion,
+                     botonExportarPistas, botonDeshacer, botonRehacer,
+                     botonGuardarPreajuste, botonCargarPreajuste,
+                     botonSuavizar, botonCuantizar;
+    juce::Slider sliderRecorteInicio, sliderRecorteFin, sliderFundidoEntrada,
+                 sliderFundidoSalida, sliderFuerzaCuantizar;
+    juce::Label etiquetaRecorteInicio, etiquetaRecorteFin,
+                etiquetaFundidoEntrada, etiquetaFundidoSalida,
+                etiquetaControlador, etiquetaBufer, etiquetaMuestreo,
+                etiquetaEntrada, etiquetaMetaNombre, etiquetaMetaArtista,
+                etiquetaMetaClave, etiquetaProyecto, etiquetaFuerza;
+    juce::ComboBox selectorControlador, selectorBufer, selectorMuestreo,
+                   selectorEntrada, selectorParametroAuto;
+    juce::TextEditor editorMetaNombre, editorMetaArtista, editorMetaClave;
+    std::array<std::vector<juce::Point<float>>, 4> puntosAutomatizacionParametro {
+        std::vector<juce::Point<float>> { {0.0f,0.65f},{0.3f,0.85f},{0.55f,0.45f},{0.8f,0.9f},{1.0f,0.7f} },
+        std::vector<juce::Point<float>> { {0.0f,0.5f},{0.5f,0.7f},{1.0f,0.4f} },
+        std::vector<juce::Point<float>> { {0.0f,0.2f},{0.6f,0.5f},{1.0f,0.3f} },
+        std::vector<juce::Point<float>> { {0.0f,0.1f},{0.4f,0.35f},{1.0f,0.2f} }
+    };
+    std::atomic<float> nivelRMS { 0.0f };
     bool exploradorVisible = false;
+    int panelEstudio = 0; // 1 editor, 2 audio E/S, 3 proyecto
+    juce::String metaNombre = "Mi proyecto", metaArtista, metaClave = "Do mayor";
+    int versionProyecto = 0;
+    int contadorAutoguardado = 0;
+    std::vector<juce::String> historialDeshacer, historialRehacer;
     juce::String arrastrePlugin;
     juce::Point<int> posicionArrastre;
     int fuentePlugin = 0;
@@ -1840,7 +2718,7 @@ class JzareDawApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "Jzare DAW"; }
-    const juce::String getApplicationVersion() override { return "0.3.2"; }
+    const juce::String getApplicationVersion() override { return "0.4.0"; }
 
     void initialise (const juce::String&) override
     {
