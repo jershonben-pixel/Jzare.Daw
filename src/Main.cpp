@@ -4,6 +4,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include "JzareTheme.h"
+#include "LogoData.h"
 
 #include <algorithm>
 #include <array>
@@ -78,14 +79,15 @@ const jzare::Tema& temaPorIndice (int i)
 {
     switch (i)
     {
-        case 1: return jzare::temaBosque();
-        case 2: return jzare::temaOceano();
-        case 3: return jzare::temaAtardecer();
-        case 4: return jzare::temaNeon();
-        case 5: return jzare::temaDorado();
-        case 6: return jzare::temaMinimalista();
-        case 7: return jzare::temaEstudioRealista();
-        default: return jzare::temaBlancoTurquesaVST3();
+        case 1: return jzare::temaBlancoTurquesaVST3();
+        case 2: return jzare::temaBosque();
+        case 3: return jzare::temaOceano();
+        case 4: return jzare::temaAtardecer();
+        case 5: return jzare::temaNeon();
+        case 6: return jzare::temaDorado();
+        case 7: return jzare::temaMinimalista();
+        case 8: return jzare::temaEstudioRealista();
+        default: return jzare::temaNegroArena();
     }
 }
 } // namespace
@@ -99,6 +101,15 @@ public:
     {
         for (int i = 0; i < 4; ++i)
             pistas.push_back (crearPista (i));
+        auto cargarLogo = [] (const char* base64)
+        {
+            juce::MemoryOutputStream salida;
+            juce::Base64::convertFromBase64 (salida, base64);
+            return juce::ImageFileFormat::loadFrom (salida.getData(),
+                                                    salida.getDataSize());
+        };
+        logoJzare = cargarLogo (jzarelogo::logoBase64);
+        simboloJzare = cargarLogo (jzarelogo::simboloBase64);
         setSize (1400, 880);
         crearControles();
         aplicarTema();
@@ -142,6 +153,29 @@ public:
         g.setColour (tema.textoSuave);
         g.setFont (juce::FontOptions (13.0f * escalaLetra));
         g.drawText (mensaje, areaEstado, juce::Justification::centredLeft, false);
+        // Logo en la esquina, sin estorbar
+        if (simboloJzare.isValid())
+            g.drawImage (simboloJzare,
+                         getWidth() - 52, getHeight() - 52, 44, 44,
+                         0, 0, simboloJzare.getWidth(), simboloJzare.getHeight());
+        // Pantalla de carga con el logo oficial
+        if (mostrarCarga)
+        {
+            g.fillAll (juce::Colour (0xfff3ead9));
+            if (logoJzare.isValid())
+            {
+                const int lado = juce::jmin (getWidth(), getHeight()) * 3 / 5;
+                g.drawImage (logoJzare,
+                             (getWidth() - lado) / 2, (getHeight() - lado) / 2 - 30,
+                             lado, lado,
+                             0, 0, logoJzare.getWidth(), logoJzare.getHeight());
+            }
+            g.setColour (juce::Colour (0xff1a1712));
+            g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+            g.drawText ("Cargando Jzare DAW...",
+                        getLocalBounds().removeFromBottom (90),
+                        juce::Justification::centred, false);
+        }
     }
 
     void resized() override
@@ -511,10 +545,11 @@ private:
             botonesMenu.add (b);
         }
 
-        const char* temas[] = { "Tema: Turquesa", "Tema: Bosque", "Tema: Oceano",
+        const char* temas[] = { "Tema: Negro arena", "Tema: Turquesa",
+                                "Tema: Bosque", "Tema: Oceano",
                                 "Tema: Atardecer", "Tema: Neon", "Tema: Dorado",
                                 "Tema: Minimalista", "Tema: Estudio realista" };
-        for (int i = 0; i < 8; ++i)
+        for (int i = 0; i < 9; ++i)
             selectorTema.addItem (temas[i], i + 1);
         selectorTema.setSelectedId (1, juce::dontSendNotification);
         selectorTema.setTooltip ("Elige el aspecto visual de tu DAW");
@@ -2538,6 +2573,8 @@ private:
     void timerCallback() override
     {
         nivelMaster = nivelMaster.load() * 0.86f;
+        if (mostrarCarga && ++ticksCarga >= 75)
+            mostrarCarga = false;
         if (++contadorAutoguardado >= 30 * 30)
         {
             contadorAutoguardado = 0;
@@ -2617,7 +2654,7 @@ private:
     float escalaLetra = 1.0f;
     int pistaSeleccionada = 0;
     juce::Point<int> clipSeleccionado { -1, -1 };
-    juce::String mensaje = "Jzare DAW 0.4.0 - listo";
+    juce::String mensaje = "Jzare DAW 0.4.1 - listo";
     std::vector<Pista> pistas;
 
     std::atomic<bool> tocando { false };
@@ -2674,6 +2711,9 @@ private:
     std::atomic<float> nivelRMS { 0.0f };
     bool exploradorVisible = false;
     int panelEstudio = 0; // 1 editor, 2 audio E/S, 3 proyecto
+    juce::Image logoJzare, simboloJzare;
+    bool mostrarCarga = true;
+    int ticksCarga = 0;
     juce::String metaNombre = "Mi proyecto", metaArtista, metaClave = "Do mayor";
     int versionProyecto = 0;
     int contadorAutoguardado = 0;
@@ -2714,7 +2754,7 @@ class JzareDawApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "Jzare DAW"; }
-    const juce::String getApplicationVersion() override { return "0.4.0"; }
+    const juce::String getApplicationVersion() override { return "0.4.1"; }
 
     void initialise (const juce::String&) override
     {

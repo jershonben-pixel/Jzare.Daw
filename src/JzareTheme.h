@@ -2,7 +2,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-// Temas visuales de Jzare. El predeterminado es BlancoTurquesaVST3,
+// Temas visuales de Jzare. El predeterminado es Negro arena (logo oficial),
 // como los plugins Jzare Pack y Jzare VST Granular.
 // La descripción detallada de cada tema está en docs/TEMAS.md.
 namespace jzare
@@ -19,6 +19,17 @@ struct Tema
     juce::Colour textoSuave;
     juce::Colour tornillo;
 };
+
+inline const Tema& temaNegroArena()
+{
+    // Predeterminado: combina con el logo oficial negro sobre arena.
+    static const Tema tema { "Negro arena",
+                             juce::Colour (0xfff3ead9), juce::Colour (0xfffffaf0),
+                             juce::Colour (0xff141414), juce::Colour (0xff8a6b46),
+                             juce::Colour (0xff1a1712), juce::Colour (0xff7a6f5c),
+                             juce::Colour (0xffc9b896) };
+    return tema;
+}
 
 inline const Tema& temaBlancoTurquesaVST3()
 {
