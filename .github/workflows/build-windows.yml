@@ -1,0 +1,21 @@
+name: Compilar Jzare DAW (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configurar CMake
+        run: cmake -B build -A x64
+      - name: Compilar
+        run: cmake --build build --config Release
+      - name: Subir ejecutable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jzare-DAW-Windows
+          path: build/JzareDAW_artefacts/Release/**
