@@ -209,14 +209,35 @@ public:
         areaSuperior = area.removeFromTop (156);
         areaAutomatizacion = area.removeFromBottom (104).reduced (10, 4);
         areaPrincipal = area.reduced (10, 4);
-        // El explorador reserva su propio ancho: las pistas ya no lo tapan.
-        if (exploradorVisible)
+        // Efectos y explorador ocupan solo su parte: con un panel abierto
+        // es mitad panel / mitad pistas; con los dos, tercios y las pistas
+        // siempre quedan visibles a la izquierda. Al cerrar, recuperan
+        // todo el ancho.
+        areaPanelPluginsRect = {};
+        areaExploradorRect = {};
+        if (panelPluginsVisible && exploradorVisible)
         {
-            areaExploradorRect = areaPrincipal.removeFromRight (310);
-            areaPrincipal.removeFromRight (8);
+            const int tercio = areaPrincipal.getWidth() / 3;
+            areaExploradorRect = areaPrincipal.removeFromRight (tercio);
+            areaPanelPluginsRect = areaPrincipal.removeFromRight (tercio);
+            areaPanelPluginsRect.removeFromLeft (4);
+            areaExploradorRect.removeFromLeft (4);
+            areaPrincipal.removeFromRight (4);
         }
-        else
-            areaExploradorRect = {};
+        else if (panelPluginsVisible)
+        {
+            areaPanelPluginsRect =
+                areaPrincipal.removeFromRight (areaPrincipal.getWidth() / 2);
+            areaPanelPluginsRect.removeFromLeft (4);
+            areaPrincipal.removeFromRight (4);
+        }
+        else if (exploradorVisible)
+        {
+            areaExploradorRect =
+                areaPrincipal.removeFromRight (areaPrincipal.getWidth() / 2);
+            areaExploradorRect.removeFromLeft (4);
+            areaPrincipal.removeFromRight (4);
+        }
         botonCerrarExplorador.setVisible (exploradorVisible);
         if (exploradorVisible)
         {
@@ -228,8 +249,8 @@ public:
         if (panelPluginsVisible)
         {
             botonCerrarPlugins.setBounds (
-                areaPrincipal.reduced (24, 18).withHeight (40)
-                             .removeFromRight (96).reduced (4, 4));
+                areaPanelPluginsRect.reduced (8, 6).withHeight (40)
+                                   .removeFromRight (96).reduced (4, 4));
             botonCerrarPlugins.toFront (false);
         }
 
@@ -275,8 +296,7 @@ public:
 
         // Botones M / Solo / Efectos de cada tarjeta (principiante).
         const bool verTarjetas = modo == Modo::principiante
-                              && subvista == Subvista::cuadricula
-                              && ! panelPluginsVisible;
+                              && subvista == Subvista::cuadricula;
         auto areaTarjetas = areaPrincipal.reduced (16, 12);
         areaTarjetas.removeFromTop (26);
         const int alto = juce::jmax (1, areaTarjetas.getHeight()
@@ -294,18 +314,20 @@ public:
                 auto tarjeta = areaTarjetas.withY (areaTarjetas.getY()
                                                    + (int) i * alto)
                                            .withHeight (alto).reduced (4, 6);
-                auto zona = tarjeta.removeFromRight (396).reduced (6, 10);
-                trio[0]->setBounds (zona.removeFromLeft (96).reduced (3, 3));
-                trio[1]->setBounds (zona.removeFromLeft (96).reduced (3, 3));
-                trio[2]->setBounds (zona.removeFromLeft (108).reduced (3, 3));
-                trio[3]->setBounds (zona.removeFromLeft (96).reduced (3, 3));
+                const int anchoBotones = juce::jmin (396, tarjeta.getWidth() * 45 / 100);
+                auto zona = tarjeta.removeFromRight (anchoBotones).reduced (6, 10);
+                const int anchoBoton = zona.getWidth() / 4;
+                trio[0]->setBounds (zona.removeFromLeft (anchoBoton).reduced (3, 3));
+                trio[1]->setBounds (zona.removeFromLeft (anchoBoton).reduced (3, 3));
+                trio[2]->setBounds (zona.removeFromLeft (anchoBoton).reduced (3, 3));
+                trio[3]->setBounds (zona.reduced (3, 3));
             }
         }
 
         // Acciones del clip seleccionado (Sesion / Cuadricula).
         const bool verClip = subvista == Subvista::cuadricula
                           && modo != Modo::principiante
-                          && clipSeleccionado.x >= 0 && ! panelPluginsVisible;
+                          && clipSeleccionado.x >= 0;
         botonClipPlay.setVisible (verClip);
         botonClipStop.setVisible (verClip);
         botonClipEditar.setVisible (verClip);
@@ -327,14 +349,15 @@ public:
 
         if (panelEstudio > 0)
         {
-            auto panel = areaPrincipal.reduced (24, 18);
+            auto panel = areaPrincipal.reduced (16, 12);
             panel.removeFromTop (44);
             auto filaControl = [&panel] (juce::Component& etiquetaC,
                                          juce::Component& control)
             {
                 auto fila = panel.removeFromTop (46);
-                etiquetaC.setBounds (fila.removeFromLeft (180).reduced (4, 6));
-                control.setBounds (fila.removeFromLeft (420).reduced (4, 6));
+                etiquetaC.setBounds (fila.removeFromLeft (
+                    juce::jmin (180, fila.getWidth() / 3)).reduced (4, 6));
+                control.setBounds (fila.reduced (4, 6));
             };
             if (panelEstudio == 1)
             {
@@ -344,9 +367,10 @@ public:
                 filaControl (etiquetaFundidoEntrada, sliderFundidoEntrada);
                 filaControl (etiquetaFundidoSalida, sliderFundidoSalida);
                 auto fila = panel.removeFromTop (50);
+                const int anchoBotonEstudio = fila.getWidth() / 5;
                 for (auto* b : { &botonNormalizar, &botonReversa, &botonFase,
                                  &botonSnap, &botonTransitorios })
-                    b->setBounds (fila.removeFromLeft (190).reduced (3, 4));
+                    b->setBounds (fila.removeFromLeft (anchoBotonEstudio).reduced (3, 4));
             }
             else if (panelEstudio == 2)
             {
@@ -354,8 +378,7 @@ public:
                 filaControl (etiquetaBufer, selectorBufer);
                 filaControl (etiquetaMuestreo, selectorMuestreo);
                 filaControl (etiquetaEntrada, selectorEntrada);
-                botonMonitoreo.setBounds (panel.removeFromTop (50)
-                                              .removeFromLeft (320).reduced (3, 4));
+                botonMonitoreo.setBounds (panel.removeFromTop (50).reduced (3, 4));
             }
             else
             {
@@ -363,19 +386,22 @@ public:
                 filaControl (etiquetaMetaArtista, editorMetaArtista);
                 filaControl (etiquetaMetaClave, editorMetaClave);
                 auto fila = panel.removeFromTop (50);
+                const int anchoBotonProyecto = fila.getWidth() / 4;
                 for (auto* b : { &botonGuardarVersion, &botonExportarPistas,
                                  &botonDeshacer, &botonRehacer })
-                    b->setBounds (fila.removeFromLeft (210).reduced (3, 4));
+                    b->setBounds (fila.removeFromLeft (anchoBotonProyecto).reduced (3, 4));
                 fila = panel.removeFromTop (50);
+                const int anchoBotonPreajuste = fila.getWidth() / 3;
                 for (auto* b : { &botonNuevoProyecto, &botonGuardarPreajuste,
                                  &botonCargarPreajuste })
-                    b->setBounds (fila.removeFromLeft (280).reduced (3, 4));
+                    b->setBounds (fila.removeFromLeft (anchoBotonPreajuste).reduced (3, 4));
                 etiquetaProyecto.setBounds (panel.removeFromTop (36).reduced (4, 4));
                 fila = panel.removeFromTop (46);
-                editorCorreo.setBounds (fila.removeFromLeft (300).reduced (3, 4));
-                editorContrasena.setBounds (fila.removeFromLeft (240).reduced (3, 4));
-                botonIniciarSesion.setBounds (fila.removeFromLeft (200).reduced (3, 4));
-                botonCrearCuenta.setBounds (fila.removeFromLeft (200).reduced (3, 4));
+                const int anchoCuenta = fila.getWidth() / 4;
+                editorCorreo.setBounds (fila.removeFromLeft (anchoCuenta).reduced (3, 4));
+                editorContrasena.setBounds (fila.removeFromLeft (anchoCuenta).reduced (3, 4));
+                botonIniciarSesion.setBounds (fila.removeFromLeft (anchoCuenta).reduced (3, 4));
+                botonCrearCuenta.setBounds (fila.reduced (3, 4));
             }
         }
         // Automatizacion: selector de parametro y suavizar
@@ -387,23 +413,24 @@ public:
         }
         if (subvista == Subvista::piano)
         {
-            auto zona = areaPrincipal.reduced (16, 8).removeFromTop (36)
-                                     .removeFromRight (520);
+            auto zona = areaPrincipal.reduced (16, 8).removeFromTop (36);
+            zona = zona.removeFromRight (juce::jmin (520, zona.getWidth()));
             botonCuantizar.setBounds (zona.removeFromLeft (140).reduced (3, 3));
             etiquetaFuerza.setBounds (zona.removeFromLeft (60).reduced (3, 3));
             sliderFuerzaCuantizar.setBounds (zona.reduced (3, 3));
         }
         if (panelPluginsVisible)
         {
-            auto panel = areaPrincipal.reduced (24, 18);
+            auto panel = areaPanelPluginsRect.reduced (16, 12);
             panel.removeFromTop (40);
-            botonEscanear.setBounds (panel.removeFromTop (44).removeFromLeft (280).reduced (3, 3));
-            botonCarpeta.setBounds (panel.removeFromTop (44).removeFromLeft (280).reduced (3, 3));
-            selectorInstrumentos.setBounds (panel.removeFromTop (44).removeFromLeft (560).reduced (3, 3));
-            selectorEfectos.setBounds (panel.removeFromTop (44).removeFromLeft (560).reduced (3, 3));
+            botonEscanear.setBounds (panel.removeFromTop (44).reduced (3, 3));
+            botonCarpeta.setBounds (panel.removeFromTop (44).reduced (3, 3));
+            selectorInstrumentos.setBounds (panel.removeFromTop (44).reduced (3, 3));
+            selectorEfectos.setBounds (panel.removeFromTop (44).reduced (3, 3));
             auto fila = panel.removeFromTop (48);
-            botonCargarPlugin.setBounds (fila.removeFromLeft (200).reduced (3, 3));
-            botonQuitarPlugin.setBounds (fila.removeFromLeft (200).reduced (3, 3));
+            botonCargarPlugin.setBounds (
+                fila.removeFromLeft (fila.getWidth() / 2).reduced (3, 3));
+            botonQuitarPlugin.setBounds (fila.reduced (3, 3));
             etiquetaPlugin.setBounds (panel.removeFromTop (64).reduced (4, 4));
         }
     }
@@ -444,7 +471,7 @@ public:
                 }
             return;
         }
-        if (! areaPrincipal.contains (p) || panelPluginsVisible)
+        if (! areaPrincipal.contains (p))
             return;
 
         if (modo == Modo::principiante && subvista == Subvista::cuadricula)
@@ -499,8 +526,7 @@ public:
             repaint();
         }
         else if (subvista == Subvista::mezclador
-                 && areaPrincipal.contains (e.getPosition())
-                 && ! panelPluginsVisible)
+                 && areaPrincipal.contains (e.getPosition()))
         {
             clicMezclador (e.getPosition(), true);
             repaint();
@@ -2435,7 +2461,9 @@ private:
             g.drawText (pista.nombre,
                         tarjeta.withTrimmedLeft (64).withWidth (150),
                         juce::Justification::centredLeft, false);
-            auto onda = tarjeta.withTrimmedLeft (226).withTrimmedRight (406)
+            const int anchoBotones = juce::jmin (396, tarjeta.getWidth() * 45 / 100);
+            auto onda = tarjeta.withTrimmedLeft (226)
+                               .withTrimmedRight (anchoBotones + 10)
                                .reduced (8, 12);
             if (onda.getWidth() > 40)
             {
@@ -3058,7 +3086,7 @@ private:
 
     void pintarPanelEstudio (juce::Graphics& g, const jzare::Tema& tema)
     {
-        auto panel = areaPrincipal.reduced (24, 18);
+        auto panel = areaPrincipal.reduced (16, 12);
         g.setColour (tema.panel);
         g.fillRoundedRectangle (panel.toFloat(), 14.0f);
         g.setColour (tema.acento);
@@ -3125,15 +3153,15 @@ private:
 
     void pintarPanelPlugins (juce::Graphics& g, const jzare::Tema& tema)
     {
-        auto panel = areaPrincipal.reduced (24, 18);
+        const auto panel = areaPanelPluginsRect;
         g.setColour (tema.panel);
         g.fillRoundedRectangle (panel.toFloat(), 14.0f);
         g.setColour (tema.acento);
         g.drawRoundedRectangle (panel.toFloat(), 14.0f, 2.0f);
         g.setColour (tema.texto);
-        g.setFont (juce::FontOptions (fuente (20.0f), juce::Font::bold));
-        g.drawText ("Instrumentos / Efectos VST3 - instalar y cargar",
-                    panel.withHeight (40).translated (14, 4),
+        g.setFont (juce::FontOptions (fuente (18.0f), juce::Font::bold));
+        g.drawText ("Instrumentos / Efectos VST3",
+                    panel.reduced (16, 12).withHeight (40).withTrimmedRight (104),
                     juce::Justification::centredLeft, false);
     }
 
@@ -3378,7 +3406,8 @@ private:
     int arrastrandoPunto = -1;
 
     juce::Rectangle<int> areaSuperior, areaPrincipal, areaAutomatizacion,
-                         areaMaster, areaEstado, areaExploradorRect;
+                         areaMaster, areaEstado, areaExploradorRect,
+                         areaPanelPluginsRect;
 
     juce::Label titulo, etiquetaTempo, etiquetaPosicion, etiquetaMaster,
                 etiquetaPlugin;
