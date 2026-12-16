@@ -195,11 +195,12 @@ public:
         g.setColour (tema.textoSuave);
         g.setFont (juce::FontOptions (13.0f * escalaLetra));
         g.drawText (mensaje, areaEstado, juce::Justification::centredLeft, false);
-        if (grabando.load())
+        if (grabando.load() || tocando.load())
         {
-            g.setColour (juce::Colour (0xffd92b2b));
+            g.setColour (grabando.load() ? juce::Colour (0xffd92b2b)
+                                         : juce::Colour (0xff1e7a34));
             g.setFont (juce::FontOptions (14.0f * escalaLetra, juce::Font::bold));
-            g.drawText (textoRelojGrabacion(),
+            g.drawText (textoRelojTransporte(),
                         areaEstado.withTrimmedRight (64),
                         juce::Justification::centredRight, false);
         }
@@ -327,14 +328,14 @@ public:
         if (esVistaCakewalk())
         {
             // Herramientas a la derecha de la fila de vistas.
-            botonSegundaPantalla.setBounds (filaSubvistas.removeFromRight (118).reduced (3, 3));
+            botonSegundaPantalla.setBounds (filaSubvistas.removeFromRight (132).reduced (3, 3));
             botonProyecto.setBounds (filaSubvistas.removeFromRight (96).reduced (3, 3));
             botonAudioES.setBounds (filaSubvistas.removeFromRight (88).reduced (3, 3));
             botonEditorAudio.setBounds (filaSubvistas.removeFromRight (96).reduced (3, 3));
             botonExplorador.setBounds (filaSubvistas.removeFromRight (116).reduced (3, 3));
             botonPlugins.setBounds (filaSubvistas.removeFromRight (142).reduced (3, 3));
             // Transporte al centro con tiempo grande.
-            const int anchoTransporte = 92 + 88 + 88 + 104 + 132 + 92 + 110 + 210 + 158;
+            const int anchoTransporte = 92 + 88 + 88 + 104 + 132 + 92 + 110 + 210 + 214;
             auto centro = filaTransporte.withSizeKeepingCentre (anchoTransporte,
                                                                 filaTransporte.getHeight());
             botonAtras.setBounds (centro.removeFromLeft (92).reduced (3, 3));
@@ -346,7 +347,7 @@ public:
             botonGrabarMidi.setBounds (filaTransporte.removeFromLeft (112).reduced (3, 3));
             etiquetaPosicion.setFont (juce::FontOptions (28.0f, juce::Font::bold));
             etiquetaPosicion.setBounds (centro.removeFromLeft (210));
-            etiquetaRelojGrabacion.setBounds (centro.removeFromLeft (158));
+            etiquetaRelojGrabacion.setBounds (centro.removeFromLeft (214));
             etiquetaTempo.setFont (juce::FontOptions (20.0f, juce::Font::bold));
             etiquetaTempo.setBounds (centro.removeFromLeft (92));
             sliderTempo.setBounds (centro.removeFromLeft (110).reduced (3, 6));
@@ -355,7 +356,7 @@ public:
         {
             etiquetaPosicion.setFont (juce::FontOptions (19.0f, juce::Font::bold));
             etiquetaTempo.setFont (juce::FontOptions (17.0f, juce::Font::bold));
-            const int anchoTransporte = 92 + 88 + 88 + 104 + 132 + 82 + 104 + 180 + 158;
+            const int anchoTransporte = 92 + 88 + 88 + 104 + 132 + 82 + 104 + 180 + 214;
             auto centro = filaTransporte.withSizeKeepingCentre (anchoTransporte,
                                                                 filaTransporte.getHeight());
             botonAtras.setBounds (centro.removeFromLeft (92).reduced (3, 3));
@@ -366,7 +367,7 @@ public:
             etiquetaTempo.setBounds (centro.removeFromLeft (82));
             sliderTempo.setBounds (centro.removeFromLeft (104).reduced (3, 6));
             etiquetaPosicion.setBounds (centro.removeFromLeft (180));
-            etiquetaRelojGrabacion.setBounds (centro.removeFromLeft (158));
+            etiquetaRelojGrabacion.setBounds (centro.removeFromLeft (214));
             botonGrabarAudio.setBounds (filaTransporte.removeFromLeft (122).reduced (3, 3));
             botonGrabarMidi.setBounds (filaTransporte.removeFromLeft (112).reduced (3, 3));
             botonSegundaPantalla.setBounds (filaTransporte.removeFromRight (128).reduced (3, 3));
@@ -377,9 +378,14 @@ public:
             botonPlugins.setBounds (filaTransporte.removeFromRight (150).reduced (3, 3));
         }
 
-        auto m = areaMaster.reduced (10, 8);
+        auto m = areaMaster.reduced (8, 8);
         etiquetaMaster.setBounds (m.removeFromTop (26));
-        sliderMaster.setBounds (m.removeFromBottom (m.getHeight() / 2).reduced (18, 4));
+        botonAgregarPluginMaster.setBounds (
+            m.removeFromBottom (42).reduced (2, 3));
+        sliderPanMaster.setBounds (m.removeFromBottom (34).reduced (2, 2));
+        etiquetaPanMaster.setBounds (m.removeFromBottom (20));
+        sliderMaster.setBounds (m.removeFromBottom (
+            juce::jmax (60, m.getHeight() / 2)).reduced (18, 4));
 
         // Botones M / Solo / Efectos de cada tarjeta (principiante).
         const bool verTarjetas = modo == Modo::principiante
@@ -1077,9 +1083,6 @@ private:
         };
         addAndMakeVisible (sliderTempo);
 
-        if (grabando.load())
-            etiquetaRelojGrabacion.setText (textoRelojGrabacion(),
-                                           juce::dontSendNotification);
         etiquetaPosicion.setText ("1.1", juce::dontSendNotification);
         etiquetaPosicion.setFont (juce::FontOptions (19.0f, juce::Font::bold));
         etiquetaPosicion.setJustificationType (juce::Justification::centred);
@@ -1087,11 +1090,11 @@ private:
 
         // Reloj de grabacion: GRABANDO m:ss con punto rojo parpadeante.
         etiquetaRelojGrabacion.setText ("", juce::dontSendNotification);
-        etiquetaRelojGrabacion.setFont (juce::FontOptions (17.0f, juce::Font::bold));
+        etiquetaRelojGrabacion.setFont (juce::FontOptions (15.0f, juce::Font::bold));
         etiquetaRelojGrabacion.setJustificationType (juce::Justification::centred);
         etiquetaRelojGrabacion.setColour (juce::Label::textColourId,
                                           juce::Colour (0xffd92b2b));
-        etiquetaRelojGrabacion.setTooltip ("Tiempo que llevas grabando");
+        etiquetaRelojGrabacion.setTooltip ("Tiempo grabando o reproduciendo");
         addAndMakeVisible (etiquetaRelojGrabacion);
 
         botonPlugins.setButtonText (juce::String::fromUTF8 ("\u2699 Efectos VST3"));
@@ -1141,8 +1144,9 @@ private:
         botonPanel (botonProyecto, "Proyecto",
                     "Guardar versiones, exportar pistas, deshacer, metadatos", 3);
         botonSegundaPantalla.setButtonText (
-            juce::String::fromUTF8 ("\u25a6 2a pantalla"));
-        botonSegundaPantalla.setTooltip ("Mezclador en segunda pantalla: abre o quita la ventana");
+            juce::String::fromUTF8 ("\u25a6 Mezclador"));
+        botonSegundaPantalla.setTooltip ("Abrir o cerrar el mezclador "
+            "(en la segunda pantalla si hay una)");
         botonSegundaPantalla.onClick = [this] { abrirSegundaPantalla(); };
         addAndMakeVisible (botonSegundaPantalla);
 
@@ -1187,6 +1191,33 @@ private:
             gananciaMaster = (float) sliderMaster.getValue();
         };
         addAndMakeVisible (sliderMaster);
+
+        etiquetaPanMaster.setText ("Paneo L   R", juce::dontSendNotification);
+        etiquetaPanMaster.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        etiquetaPanMaster.setJustificationType (juce::Justification::centred);
+        addAndMakeVisible (etiquetaPanMaster);
+
+        sliderPanMaster.setSliderStyle (juce::Slider::LinearHorizontal);
+        sliderPanMaster.setRange (0.0, 1.0, 0.01);
+        sliderPanMaster.setValue (0.5, juce::dontSendNotification);
+        sliderPanMaster.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        sliderPanMaster.setTooltip ("Paneo del master: izquierda / derecha");
+        sliderPanMaster.onValueChange = [this]
+        {
+            paneoMaster = (float) sliderPanMaster.getValue();
+        };
+        addAndMakeVisible (sliderPanMaster);
+
+        botonAgregarPluginMaster.setButtonText ("+ Agregar plugin");
+        botonAgregarPluginMaster.setTooltip (
+            "Agregar un efecto VST3 al master");
+        botonAgregarPluginMaster.onClick = [this]
+        {
+            abrirPanelPlugins (1);
+            mensaje = "Elige un efecto VST3 para el master y pulsa Cargar plugin";
+            repaint();
+        };
+        addAndMakeVisible (botonAgregarPluginMaster);
 
         // Botones por pista: Silenciar / Solo / Efectos.
         for (int i = 0; i < 16; ++i)
@@ -1307,7 +1338,7 @@ private:
             separador();
             item (20, "Explorador", exploradorVisible);
             item (21, "Instrumentos / Efectos VST3", panelPluginsVisible);
-            item (22, "Segunda pantalla (mezclador)",
+            item (22, "Mezclador (abrir / cerrar)",
                   ventanaSegunda != nullptr && ventanaSegunda->isVisible());
             separador();
             item (23, "Letra grande", botonLetra.getToggleState());
@@ -2512,9 +2543,14 @@ private:
             juce::String nombre;
             juce::Colour color;
             float volumen = 0.8f;
+            float panoramico = 0.5f;
             bool silencio = false;
             bool solo = false;
+            juce::String efecto;
         };
+        int seleccionada = 0;
+        float nivel = 0.0f;
+        bool tocando = false;
         std::vector<Tira> tiras;
         juce::StringArray instrumentos, efectos, vst3;
         juce::String proyecto;
@@ -2529,6 +2565,9 @@ private:
         std::function<void (int, float)> alCambiarVolumen;
         std::function<void (int, bool)> alCambiarSilencio;
         std::function<void (int, bool)> alCambiarSolo;
+        std::function<void (int, float)> alCambiarPaneo;
+        std::function<void (int)> alSeleccionarPista;
+        std::function<void (int, int)> alAbrirSlot;
         std::function<void()> alCerrar;
         // Achica la ventana a una esquina (para ponerla junto a un
         // plugin) o la regresa a su tamano anterior. Devuelve true si
@@ -2578,6 +2617,7 @@ private:
                 nombres[(size_t) i].setJustificationType (
                     juce::Justification::centred);
                 nombres[(size_t) i].setFont (juce::FontOptions (13.0f));
+                nombres[(size_t) i].setInterceptsMouseClicks (false, false);
                 addChildComponent (nombres[(size_t) i]);
 
                 auto& deslizador = volumenes[(size_t) i];
@@ -2613,8 +2653,39 @@ private:
                         alCambiarSolo (i, solos[(size_t) i].getToggleState());
                 };
                 addChildComponent (solos[(size_t) i]);
+
+                auto& paneo = paneos[(size_t) i];
+                paneo.setSliderStyle (juce::Slider::LinearHorizontal);
+                paneo.setRange (0.0, 1.0, 0.01);
+                paneo.setValue (0.5, juce::dontSendNotification);
+                paneo.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+                paneo.setTooltip ("Paneo L / R de esta pista");
+                paneo.onValueChange = [this, i]
+                {
+                    if (alCambiarPaneo)
+                        alCambiarPaneo (i, (float) paneos[(size_t) i]
+                                                .getValue());
+                };
+                addChildComponent (paneo);
             }
-            setSize (760, 520);
+            // Columna de slots de efectos de la pista seleccionada,
+            // como la carpeta lateral de un mezclador profesional.
+            tituloSlots.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+            tituloSlots.setJustificationType (
+                juce::Justification::centredLeft);
+            addChildComponent (tituloSlots);
+            for (int i = 0; i < 10; ++i)
+            {
+                auto& slot = slots[(size_t) i];
+                slot.setTooltip ("Clic: cargar un efecto VST3 en este slot");
+                slot.onClick = [this, i]
+                {
+                    if (alAbrirSlot)
+                        alAbrirSlot (datos.seleccionada, i);
+                };
+                addChildComponent (slot);
+            }
+            setSize (900, 560);
             startTimerHz (8);
         }
 
@@ -2633,6 +2704,7 @@ private:
                 volumenes[(size_t) i].setVisible (visible);
                 silencios[(size_t) i].setVisible (visible);
                 solos[(size_t) i].setVisible (visible);
+                paneos[(size_t) i].setVisible (visible);
                 if (! visible)
                     continue;
                 const auto& tira = datos.tiras[(size_t) i];
@@ -2645,6 +2717,30 @@ private:
                     tira.silencio, juce::dontSendNotification);
                 solos[(size_t) i].setToggleState (
                     tira.solo, juce::dontSendNotification);
+                if (! paneos[(size_t) i].isMouseButtonDown())
+                    paneos[(size_t) i].setValue (tira.panoramico,
+                                                 juce::dontSendNotification);
+                const float luz = tira.color.getPerceivedBrightness();
+                nombres[(size_t) i].setColour (juce::Label::textColourId,
+                    luz > 0.55f ? juce::Colour (0xff1a1712)
+                                : juce::Colours::white);
+            }
+            const bool verSlots = mezclador && getWidth() >= 560
+                               && ! datos.tiras.empty();
+            tituloSlots.setVisible (verSlots);
+            for (int i = 0; i < 10; ++i)
+            {
+                slots[(size_t) i].setVisible (verSlots);
+                if (! verSlots)
+                    continue;
+                const auto& sel = datos.tiras[(size_t) juce::jlimit (
+                    0, (int) datos.tiras.size() - 1, datos.seleccionada)];
+                tituloSlots.setText ("Efectos: " + sel.nombre,
+                                     juce::dontSendNotification);
+                slots[(size_t) i].setButtonText (
+                    "Slot " + juce::String (i + 1) + ": "
+                    + (i == 0 && sel.efecto.isNotEmpty()
+                           ? sel.efecto : juce::String ("(vacio)")));
             }
             repaint();
         }
@@ -2687,6 +2783,48 @@ private:
             return area;
         }
 
+        // Mezclador estilo consola: tiras a la izquierda y columna de
+        // slots de efectos a la derecha (si cabe; achicada se oculta).
+        juce::Rectangle<int> areaTiras() const
+        {
+            auto area = areaContenido();
+            if (getWidth() >= 560 && modo == 1)
+                area.removeFromRight (232);
+            return area;
+        }
+
+        juce::Rectangle<int> areaSlots() const
+        {
+            auto area = areaContenido();
+            if (getWidth() < 560 || modo != 1)
+                return {};
+            return area.removeFromRight (224);
+        }
+
+        void mostrarMezclador()
+        {
+            modo = 1;
+            selector.setSelectedId (1, juce::dontSendNotification);
+            actualizar();
+            resized();
+            repaint();
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (modo != 1)
+                return;
+            const auto celdas = rejillaMezclador (areaTiras());
+            for (int i = 0; i < (int) celdas.size(); ++i)
+                if (celdas[(size_t) i].contains (e.getPosition())
+                    && alSeleccionarPista)
+                {
+                    alSeleccionarPista (i);
+                    actualizar();
+                    return;
+                }
+        }
+
         void paint (juce::Graphics& g) override
         {
             g.fillAll (juce::Colour (0xfff3ead9));
@@ -2694,14 +2832,72 @@ private:
             g.setColour (juce::Colour (0xff1a1712));
             if (modo == 1)
             {
-                // Tiras del mezclador: color de pista sobre cada deslizador.
-                const auto celdas = rejillaMezclador (area);
+                // Tiras tipo consola: nombre en color arriba, medidor
+                // junto al fader y pista seleccionada resaltada.
+                const auto celdas = rejillaMezclador (areaTiras());
                 for (int i = 0; i < (int) celdas.size(); ++i)
                 {
                     auto tira = celdas[(size_t) i];
-                    g.setColour (datos.tiras[(size_t) i].color);
+                    const auto& datosTira = datos.tiras[(size_t) i];
+                    g.setColour (juce::Colour (0xfffffaf0));
+                    g.fillRoundedRectangle (tira.toFloat(), 8.0f);
+                    g.setColour (i == datos.seleccionada
+                                     ? juce::Colour (0xff141414)
+                                     : juce::Colour (0xffd8c9a8));
+                    g.drawRoundedRectangle (tira.toFloat(), 8.0f,
+                                            i == datos.seleccionada ? 2.4f
+                                                                    : 1.0f);
+                    g.setColour (datosTira.color);
                     g.fillRoundedRectangle (
-                        tira.removeFromTop (10).toFloat(), 4.0f);
+                        tira.removeFromTop (30).toFloat(), 8.0f);
+                    // Medidor vertical a la derecha del fader.
+                    auto zonaMedidor = tira;
+                    zonaMedidor.removeFromTop (28);
+                    zonaMedidor.removeFromBottom (34);
+                    auto medidor = zonaMedidor.removeFromRight (12)
+                                       .reduced (2, 4);
+                    g.setColour (juce::Colour (0xffe9dfc9));
+                    g.fillRoundedRectangle (medidor.toFloat(), 4.0f);
+                    const float nivelTira = datos.tocando
+                        && ! datosTira.silencio
+                        ? juce::jlimit (0.0f, 1.0f,
+                                        datos.nivel * datosTira.volumen)
+                        : 0.0f;
+                    auto relleno = medidor.withHeight (
+                        (int) (medidor.getHeight() * nivelTira));
+                    relleno.setY (medidor.getBottom()
+                                  - relleno.getHeight());
+                    g.setColour (nivelTira > 0.88f
+                                     ? juce::Colour (0xffe53935)
+                                     : juce::Colour (0xff2e9e5b));
+                    g.fillRoundedRectangle (relleno.toFloat(), 4.0f);
+                }
+                // Mini curva EQ bajo los slots (referencia visual).
+                auto zonaSlots = areaSlots();
+                if (! zonaSlots.isEmpty() && zonaSlots.getHeight() > 430)
+                {
+                    auto eq = zonaSlots.removeFromBottom (86).reduced (2, 4);
+                    g.setColour (juce::Colour (0xff141414));
+                    g.fillRoundedRectangle (eq.toFloat(), 8.0f);
+                    g.setColour (juce::Colour (0xfff3ead9));
+                    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+                    g.drawText ("EQ Jzare", eq.removeFromTop (18),
+                                juce::Justification::centred, false);
+                    juce::Path curva;
+                    for (int x = 0; x <= eq.getWidth(); x += 4)
+                    {
+                        const float t = (float) x
+                                      / (float) juce::jmax (1, eq.getWidth());
+                        const float y = eq.getCentreY()
+                            - std::sin (t * 6.28f) * eq.getHeight() * 0.22f
+                            - (t - 0.5f) * eq.getHeight() * 0.25f;
+                        if (x == 0)
+                            curva.startNewSubPath ((float) eq.getX(), y);
+                        else
+                            curva.lineTo ((float) (eq.getX() + x), y);
+                    }
+                    g.setColour (juce::Colour (0xffd8a94e));
+                    g.strokePath (curva, juce::PathStrokeType (2.0f));
                 }
             }
             else if (modo == 2)
@@ -2782,7 +2978,18 @@ private:
             area.removeFromTop (4);
             if (modo != 1)
                 return;
-            const auto celdas = rejillaMezclador (area);
+            // Slots de efectos a la derecha.
+            auto zonaSlots = areaSlots();
+            if (! zonaSlots.isEmpty())
+            {
+                tituloSlots.setBounds (zonaSlots.removeFromTop (30));
+                const int altoSlot = juce::jmin (36,
+                    juce::jmax (24, (zonaSlots.getHeight() - 92) / 10));
+                for (int i = 0; i < 10; ++i)
+                    slots[(size_t) i].setBounds (
+                        zonaSlots.removeFromTop (altoSlot).reduced (2, 2));
+            }
+            const auto celdas = rejillaMezclador (areaTiras());
             for (int i = 0; i < 16; ++i)
             {
                 if (i >= (int) celdas.size())
@@ -2791,38 +2998,32 @@ private:
                     volumenes[(size_t) i].setBounds ({});
                     silencios[(size_t) i].setBounds ({});
                     solos[(size_t) i].setBounds ({});
+                    paneos[(size_t) i].setBounds ({});
                     continue;
                 }
                 auto tira = celdas[(size_t) i];
                 const bool tiraAngosta = tira.getWidth() < 72;
                 const bool tiraBaja = tira.getHeight() < 220;
-                tira.removeFromTop (13);
-                nombres[(size_t) i].setFont (
-                    juce::FontOptions (tiraAngosta ? 11.0f : 13.0f));
-                nombres[(size_t) i].setBounds (tira.removeFromTop (
-                    tira.getHeight() < 110 ? 18 : tiraBaja ? 26 : 40));
-                solos[(size_t) i].setButtonText ("Solo");
-                silencios[(size_t) i].setButtonText (
-                    tira.getWidth() >= 72 ? "Silenciar"
-                    : tira.getWidth() >= 50 ? "Sil." : "S");
-                if (tiraBaja)
-                {
-                    // Ventana achicada: Silenciar y Solo lado a lado en
-                    // una sola fila para dejarle altura al deslizador.
-                    auto filaBotones = tira.removeFromBottom (
-                        tira.getHeight() < 110 ? 26 : 30);
-                    silencios[(size_t) i].setBounds (
-                        filaBotones.removeFromLeft (filaBotones.getWidth() / 2)
-                            .reduced (1, 2));
-                    solos[(size_t) i].setBounds (filaBotones.reduced (1, 2));
-                }
-                else
-                {
-                    solos[(size_t) i].setBounds (
-                        tira.removeFromBottom (36).reduced (1, 2));
-                    silencios[(size_t) i].setBounds (
-                        tira.removeFromBottom (36).reduced (1, 2));
-                }
+                // Nombre dentro de la cabecera de color.
+                nombres[(size_t) i].setFont (juce::FontOptions (
+                    tiraAngosta ? 11.0f : 13.0f, juce::Font::bold));
+                nombres[(size_t) i].setBounds (
+                    tira.removeFromTop (30).reduced (3, 2));
+                // Paneo bajo el nombre.
+                paneos[(size_t) i].setBounds (
+                    tira.removeFromTop (26).reduced (4, 2));
+                solos[(size_t) i].setButtonText ("S");
+                silencios[(size_t) i].setButtonText ("M");
+                silencios[(size_t) i].setTooltip ("M: silenciar esta pista");
+                solos[(size_t) i].setTooltip ("S: solo esta pista");
+                auto filaBotones = tira.removeFromBottom (
+                    tira.getHeight() < 110 ? 26 : 32);
+                silencios[(size_t) i].setBounds (
+                    filaBotones.removeFromLeft (filaBotones.getWidth() / 2)
+                        .reduced (2, 2));
+                solos[(size_t) i].setBounds (filaBotones.reduced (2, 2));
+                // Fader dejando sitio al medidor de la derecha.
+                tira.removeFromRight (12);
                 if (tira.getHeight() > 8)
                     volumenes[(size_t) i].setBounds (
                         tira.reduced (tiraAngosta ? 3 : 8, 3));
@@ -2837,8 +3038,10 @@ private:
         juce::ComboBox selector;
         juce::TextButton botonCerrar, botonAchicar;
         std::array<juce::Label, 16> nombres;
-        std::array<juce::Slider, 16> volumenes;
+        std::array<juce::Slider, 16> volumenes, paneos;
         std::array<juce::TextButton, 16> silencios, solos;
+        juce::Label tituloSlots;
+        std::array<juce::TextButton, 10> slots;
     };
 
     struct VentanaSegundaPantalla final : juce::DocumentWindow
@@ -2854,7 +3057,7 @@ private:
             // Se puede achicar hasta 320x240 para dejarla en una esquina
             // junto a la ventana de otro plugin.
             setResizeLimits (320, 240, 10000, 10000);
-            centreWithSize (760, 520);
+            centreWithSize (900, 560);
         }
         void closeButtonPressed() override { setVisible (false); }
     };
@@ -2867,8 +3070,12 @@ private:
             DatosSegundaPantalla datos;
             for (const auto& pista : pistas)
                 datos.tiras.push_back ({ pista.nombre, pista.color,
-                                         pista.volumen, pista.silencio,
-                                         pista.solo });
+                                         pista.volumen, pista.panoramico,
+                                         pista.silencio, pista.solo,
+                                         pista.efecto });
+            datos.seleccionada = pistaSeleccionada;
+            datos.nivel = nivelMaster.load();
+            datos.tocando = tocando.load();
             datos.instrumentos = { "Piano", "Guitarra", "Bajo", "Cuerdas",
                                    "Sintetizador", "Bateria" };
             datos.efectos = { "Reverberacion", "Delay", "EQ", "Compresor",
@@ -2886,6 +3093,7 @@ private:
         {
             if (juce::isPositiveAndBelow (i, (int) pistas.size()))
             {
+                pistaSeleccionada = i;
                 pistas[(size_t) i].volumen = valor;
                 repaint();
             }
@@ -2894,6 +3102,7 @@ private:
         {
             if (juce::isPositiveAndBelow (i, (int) pistas.size()))
             {
+                pistaSeleccionada = i;
                 pistas[(size_t) i].silencio = valor;
                 repaint();
             }
@@ -2902,15 +3111,43 @@ private:
         {
             if (juce::isPositiveAndBelow (i, (int) pistas.size()))
             {
+                pistaSeleccionada = i;
                 pistas[(size_t) i].solo = valor;
                 repaint();
             }
+        };
+        contenido->alCambiarPaneo = [this] (int i, float valor)
+        {
+            if (juce::isPositiveAndBelow (i, (int) pistas.size()))
+            {
+                pistas[(size_t) i].panoramico = valor;
+                pistaSeleccionada = i;
+                repaint();
+            }
+        };
+        contenido->alSeleccionarPista = [this] (int i)
+        {
+            if (juce::isPositiveAndBelow (i, (int) pistas.size()))
+            {
+                pistaSeleccionada = i;
+                mensaje = "Pista seleccionada: " + pistas[(size_t) i].nombre;
+                repaint();
+            }
+        };
+        contenido->alAbrirSlot = [this] (int i, int slot)
+        {
+            if (juce::isPositiveAndBelow (i, (int) pistas.size()))
+                pistaSeleccionada = i;
+            abrirPanelPlugins (1);
+            mensaje = "Slot " + juce::String (slot + 1)
+                    + ": elige un efecto VST3 y pulsa Cargar plugin";
+            repaint();
         };
         contenido->alCerrar = [this]
         {
             if (ventanaSegunda != nullptr)
                 ventanaSegunda->setVisible (false);
-            mensaje = "Segunda pantalla quitada";
+            mensaje = "Mezclador cerrado";
             repaint();
         };
         contenido->alAchicar = [this] { return achicarSegundaPantalla(); };
@@ -2962,13 +3199,16 @@ private:
         // Centrada en el segundo monitor, sin salirse de su area util.
         const auto destino = areaPantalla.reduced (40, 40)
             .withSizeKeepingCentre (
-                juce::jmin (900, areaPantalla.getWidth() - 80),
+                juce::jmin (1040, areaPantalla.getWidth() - 80),
                 juce::jmin (620, areaPantalla.getHeight() - 80));
         ventanaSegunda->setBounds (destino);
         segundaAchicada = false;
         if (auto* contenido = dynamic_cast<ContenidoSegundaPantalla*> (
                 ventanaSegunda->getContentComponent()))
+        {
             contenido->botonAchicar.setButtonText ("Achicar");
+            contenido->mostrarMezclador();
+        }
         ventanaSegunda->setVisible (true);
         ventanaSegunda->toFront (true);
         mensaje = automatico
@@ -2984,7 +3224,7 @@ private:
         if (ventanaSegunda != nullptr && ventanaSegunda->isVisible())
         {
             ventanaSegunda->setVisible (false);
-            mensaje = "Segunda pantalla quitada";
+            mensaje = "Mezclador cerrado";
             repaint();
             return;
         }
@@ -2996,14 +3236,17 @@ private:
         {
             if (ventanaSegunda == nullptr)
                 crearVentanaSegunda();
-            ventanaSegunda->centreWithSize (760, 520);
+            ventanaSegunda->centreWithSize (900, 560);
             segundaAchicada = false;
             if (auto* contenido = dynamic_cast<ContenidoSegundaPantalla*> (
                     ventanaSegunda->getContentComponent()))
+            {
                 contenido->botonAchicar.setButtonText ("Achicar");
+                contenido->mostrarMezclador();
+            }
             ventanaSegunda->setVisible (true);
             ventanaSegunda->toFront (true);
-            mensaje = "Ventana de segunda pantalla abierta: arrastrala a tu otro monitor";
+            mensaje = "Mezclador abierto: pulsa Mezclador otra vez para cerrarlo";
             repaint();
         }
     }
@@ -3259,6 +3502,9 @@ private:
         sliderTempo.setColour (juce::Slider::trackColourId, tema.acento);
         sliderMaster.setColour (juce::Slider::thumbColourId, tema.acento);
         sliderMaster.setColour (juce::Slider::trackColourId, tema.acento);
+        sliderPanMaster.setColour (juce::Slider::thumbColourId, tema.acento);
+        sliderPanMaster.setColour (juce::Slider::trackColourId, tema.acento);
+        etiquetaPanMaster.setColour (juce::Label::textColourId, tema.texto);
     }
 
     //==================================================================
@@ -4448,7 +4694,7 @@ private:
         g.fillRect (areaMaster.withWidth (2));
         auto medidor = areaMaster.reduced (16, 8)
                            .withTrimmedTop (34)
-                           .withHeight (areaMaster.getHeight() / 2 - 50);
+                           .withHeight (juce::jmax (70, areaMaster.getHeight() / 2 - 112));
         g.setColour (tema.fondo);
         g.fillRoundedRectangle (medidor.toFloat(), 8.0f);
         const float nivel = juce::jlimit (0.0f, 1.0f, nivelMaster.load());
@@ -4479,15 +4725,9 @@ private:
             inicioGrabacionMs = juce::Time::getMillisecondCounter();
         grabando = activo;
         if (! activo)
-        {
             inicioGrabacionMs = 0;
-            etiquetaRelojGrabacion.setText ("", juce::dontSendNotification);
-        }
-        else
-        {
-            etiquetaRelojGrabacion.setText (textoRelojGrabacion(),
-                                           juce::dontSendNotification);
-        }
+        etiquetaRelojGrabacion.setText (textoRelojTransporte(),
+                                       juce::dontSendNotification);
     }
 
     juce::String textoRelojGrabacion() const
@@ -4501,9 +4741,28 @@ private:
              + "GRABANDO " + formatoMinutos (segundos);
     }
 
+    // Reloj del transporte: grabando manda; si no, cuenta la
+    // reproduccion desde la posicion actual (minutos:segundos).
+    juce::String textoRelojTransporte() const
+    {
+        if (grabando.load())
+            return textoRelojGrabacion();
+        if (! tocando.load())
+            return {};
+        const double segundos = muestreoActual.load() > 0.0f
+            ? (double) muestrasTocadas.load() / muestreoActual.load() : 0.0;
+        return juce::String::fromUTF8 ("\u25b6 REPRODUCIENDO ")
+             + formatoMinutos (segundos);
+    }
+
     void timerCallback() override
     {
         nivelMaster = nivelMaster.load() * 0.86f;
+        etiquetaRelojGrabacion.setColour (juce::Label::textColourId,
+            grabando.load() ? juce::Colour (0xffd92b2b)
+                            : juce::Colour (0xff1e7a34));
+        etiquetaRelojGrabacion.setText (textoRelojTransporte(),
+                                       juce::dontSendNotification);
         if (mostrarCarga && ++ticksCarga >= 75)
             mostrarCarga = false;
         if (++contadorAutoguardado >= 30 * 30)
@@ -4579,8 +4838,13 @@ private:
                 muestrasTocadas++;
             }
             senal *= gananciaMaster.load();
+            const double angulo = (double) paneoMaster.load()
+                                * juce::MathConstants<double>::pi / 2.0;
+            const float gananciaL = (float) (std::cos (angulo) * 1.4142);
+            const float gananciaR = (float) (std::sin (angulo) * 1.4142);
             for (int c = 0; c < canales; ++c)
-                salida[c][i] = senal;
+                salida[c][i] = senal * (c == 0 ? gananciaL
+                                         : c == 1 ? gananciaR : 1.0f);
         }
         const juce::ScopedTryLock bloqueo (candadoPlugin);
         if (bloqueo.isLocked() && pluginCargado != nullptr)
@@ -4628,6 +4892,7 @@ private:
     std::atomic<bool> cargandoPlugin { false };
     std::atomic<float> tempo { 120.0f };
     std::atomic<float> gananciaMaster { 0.85f };
+    std::atomic<float> paneoMaster { 0.5f };
     std::atomic<float> nivelMaster { 0.0f };
     std::atomic<float> muestreoActual { 44100.0f };
     std::atomic<long long> muestrasTocadas { 0 };
@@ -4640,7 +4905,7 @@ private:
     int pestanaCarpeta = 0; // 0 Efectos, 1 Instrumentos, 2 VST3
 
     juce::Label titulo, etiquetaTempo, etiquetaPosicion,
-                etiquetaRelojGrabacion, etiquetaMaster,
+                etiquetaRelojGrabacion, etiquetaMaster, etiquetaPanMaster,
                 etiquetaPlugin;
     juce::ComboBox selectorTema, selectorInstrumentos, selectorEfectos;
     juce::TextButton botonVerticalHorizontal, botonAtras, botonPlay, botonParar,
@@ -4652,11 +4917,11 @@ private:
                      botonCargarPlugin, botonQuitarPlugin, botonExplorador,
                      botonEditorAudio, botonAudioES, botonProyecto, botonNuevoProyecto,
                      botonIniciarSesion, botonCrearCuenta, botonSegundaPantalla,
-                     botonCerrarPlugins, botonCerrarExplorador;
+                     botonCerrarPlugins, botonCerrarExplorador, botonAgregarPluginMaster;
     juce::OwnedArray<juce::TextButton> botonesMenu, botonesModo, botonesSubvista;
     std::vector<std::array<juce::TextButton*, 4>> botonesPista;
     juce::OwnedArray<juce::TextButton> duenosBotonesPista;
-    juce::Slider sliderTempo, sliderMaster;
+    juce::Slider sliderTempo, sliderMaster, sliderPanMaster;
 
     bool panelPluginsVisible = false;
     juce::TextButton botonNormalizar, botonReversa, botonFase, botonSnap,
