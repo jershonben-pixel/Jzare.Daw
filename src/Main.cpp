@@ -1667,10 +1667,6 @@ private:
             pintarCuadricula (g, tema, area);
         else if (subvista == Subvista::arreglo)
             pintarCarriles (g, tema, area, "Arreglo (Rio): bloques a lo largo");
-        else if (subvista == Subvista::piano)
-        {
-            clicPianoRoll (p);
-        }
         else if (subvista == Subvista::patrones)
             pintarPatrones (g, tema, area);
         else if (subvista == Subvista::piano)
