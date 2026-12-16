@@ -194,7 +194,7 @@ private:
             auto* b = new juce::TextButton (nombre);
             b->onClick = [this, nombre] { mensaje = nombre; repaint(); };
             addAndMakeVisible (b);
-            botonesMenu.push_back (b);
+            botonesMenu.add (b);
         }
 
         const char* temas[] = { "Blanco turquesa VST3", "Bosque", "Oceano",
@@ -225,7 +225,7 @@ private:
                 repaint();
             };
             addAndMakeVisible (b);
-            botonesModo.push_back (b);
+            botonesModo.add (b);
         }
         botonesModo[0]->setToggleState (true, juce::dontSendNotification);
 
@@ -247,7 +247,7 @@ private:
             b->setRadioGroupId (1002);
             b->onClick = [this, i] { vistaFL = i; repaint(); };
             addAndMakeVisible (b);
-            botonesFL.push_back (b);
+            botonesFL.add (b);
         }
         botonesFL[0]->setToggleState (true, juce::dontSendNotification);
 
