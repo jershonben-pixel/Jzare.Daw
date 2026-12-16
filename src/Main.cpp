@@ -579,7 +579,7 @@ private:
         for (int i = 0; i < 8; ++i)
         {
             const auto* nombre = menus[i];
-            auto* b = new juce::TextButton (juce::String::fromUTF8 (iconos[i]) + " " + nombre);
+            auto* b = new juce::TextButton (nombre);
             b->setTooltip (juce::String ("Menu ") + nombre);
             b->onClick = [this, nombre] { mensaje = nombre; repaint(); };
             addAndMakeVisible (b);
@@ -602,7 +602,7 @@ private:
         };
         addAndMakeVisible (selectorTema);
 
-        botonAyuda.setButtonText (juce::String::fromUTF8 ("\u2630 Ayuda"));
+        botonAyuda.setButtonText ("Ayuda");
         botonAyuda.setTooltip ("Ayuda: como funciona esta vista");
         botonAyuda.onClick = [this] { mostrarAyuda(); };
         addAndMakeVisible (botonAyuda);
@@ -687,9 +687,12 @@ private:
 
         const char* subvistas[] = { "Cuadricula", "Arreglo", "Patrones",
                                     "Piano Roll", "Mezclador" };
+        const char* simbolosVista[] = { "\u25a6", "\u25ad", "\u25a4",
+                                        "\u266b", "\u2630" };
         for (int i = 0; i < 5; ++i)
         {
-            auto* b = new juce::TextButton (subvistas[i]);
+            auto* b = new juce::TextButton (
+                juce::String::fromUTF8 (simbolosVista[i]) + " " + subvistas[i]);
             b->setClickingTogglesState (true);
             b->setRadioGroupId (1002);
             b->setTooltip ("Disponible en los tres modos");
