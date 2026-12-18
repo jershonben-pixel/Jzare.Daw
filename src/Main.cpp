@@ -23581,7 +23581,7 @@ private:
             IconoJzare::separacion, IconoJzare::efectos,
             IconoJzare::reloj, IconoJzare::grabar };
         const bool activos[6] = {
-            pista->faseInvertida, pista->swapEstereo,
+            pista->faseInvertida, pista->swapEstereo11,
             std::abs (pista->separacionEstereo11) > 0.01f,
             pista->desactivarFx11, pista->compensarLatencia11,
             pista->armada };
@@ -23930,7 +23930,7 @@ private:
                 mutarPista11 (indice, [cual] (Pista& q)
                 {
                     if (cual == 0) q.faseInvertida = ! q.faseInvertida;
-                    else if (cual == 1) q.swapEstereo = ! q.swapEstereo;
+                    else if (cual == 1) q.swapEstereo11 = ! q.swapEstereo11;
                     else if (cual == 2)
                         q.separacionEstereo11 =
                             std::abs (q.separacionEstereo11) > 0.01f
