@@ -61,7 +61,71 @@ Temas detallados incluidos (ver `docs/TEMAS.md`):
 
 ## Estado
 
-Versión 1.0.0 (investigación en `docs/INVESTIGACION-1.0.md`:
+Versión 1.1.0 (investigación en `docs/INVESTIGACION-PISTAS.md` y
+`docs/INVESTIGACION-FL.md`: cabecera de pista completa, menú de
+pista y forma FL de lista/mezclador, con identidad Jzare).
+
+- **Cabecera de pista (tres columnas, colapso responsivo):** plegar,
+  nombre/color, selector de dispositivo (Mezclador/FX 1-10),
+  selector de parámetro de automatización y botón + de carril,
+  ruta de entrada (Todas/Ext. In/canal/desde pista/retorno/
+  remuestreo/sin entrada, punto de toma), monitoreo In/Auto/Off,
+  ruta de salida (Principal/grupo/pista/solo envíos/Ext. Out),
+  activador numerado, M, S, armar, volumen en dB editable, paneo
+  C/L/R editable, envíos A/B, medidor con balística pico/RMS,
+  pico retenido y testigo de clip, indicadores CPU/Key/MIDI,
+  Set con flechas y candado, H (info) y W (detalle). Atajos:
+  C armar, S solo, 0 activador, F1-F8 activadores, B dibujo,
+  Ctrl+Alt+K asignar teclas (Ctrl+K sigue siendo la paleta),
+  Ctrl+M asignar MIDI, U plegar, F2 renombrar, flechas elegir
+  pista, Ctrl+flechas moverla.
+- **Menú contextual de pista completo:** cortar/copiar/pegar/
+  duplicar/eliminar, renombrar, editar info, congelar, congelar
+  y aplanar, rebotar en el sitio, insertar audio/MIDI/retorno
+  (Ctrl+T / Ctrl+Shift+T / Ctrl+Alt+T), agrupar con submezcla
+  real (Ctrl+G) y desagrupar, seleccionar contenido, insertar/
+  mostrar/eliminar carriles de tomas y tomas sin usar, enlazar
+  pistas con edición replicada, guardar plantilla por defecto,
+  paleta de 48 colores y asignar color a los clips.
+- **FL lista de reproducción:** herramientas dibujar P, pintar B,
+  borrar D, silenciar T, deslizar S, cortar C, seleccionar E,
+  zoom Z y reproducir desde aquí Y (solo con la lista enfocada),
+  ajuste por pasos con Alt libre, estirar y corte a paso por
+  cero, filas libres con grupo/altura/plegar/bloqueo, punto de
+  silencio (Alt = solo), clips de patrón/audio/automatización en
+  la misma fila con fuente compartida y hacer único, regla con
+  selección, Ctrl+B duplicar a la derecha, F5/F6/F7/F9 vistas.
+- **FL mezclador de inserts:** densidades compacto/normal/amplio,
+  principal fijo a la izquierda y retornos a la derecha, tira de
+  arriba abajo (nombre/número, medidor con pico, punto de
+  silencio, paneo, fader de alto ajustable, fase, intercambio
+  L/R, separación estéreo, desactivar FX, compensación de
+  latencia, armar), matriz inferior de envíos con nivel,
+  sidechain con clic derecho, línea de enlace y detección de
+  ciclos (Alt+clic quita el envío), selección única que manda en
+  el panel derecho y la matriz, 10 slots FX con wet y encendido
+  por slot, mini-EQ inspector de 3 bandas con curva, entrada
+  física arriba, salida abajo con Post y PDC visible en ms,
+  Ctrl+L enlazar a insert libre.
+- **Audio:** activador con rampa, volumen suavizado por muestra
+  (sin zipper ni clicks), monitoreo In ignora clips, mini-EQ
+  antes de los slots, wet/dry en los 10 slots, desactivar FX,
+  intercambio y separación estéreo reales, ruteo a grupo/pista/
+  solo envíos, envíos de matriz y ducking sidechain, medidores
+  por pista. Proyecto formato v6 con migración desde v1-v5;
+  deshacer cubre todo lo nuevo.
+- **Parciales honestos 1.1.0:** máximo 16 pistas/inserts (no 125);
+  la lista FL trabaja sobre el ciclo de 64 pasos (4 compases) sin
+  scroll horizontal infinito; pegar pista duplica la seleccionada
+  (el portapapeles guarda el JSON como respaldo); la plantilla
+  por defecto se guarda por tipo pero aún no se aplica sola al
+  insertar; asignar MIDI marca el modo y el próximo CC, sin
+  editor de asignaciones; los carriles de automatización extra
+  se marcan y persisten, la curva editable sigue siendo la del
+  parámetro elegido; entrada/salida físicas se eligen y persisten,
+  el ruteo externo múltiple depende del dispositivo.
+
+Base 1.0.0 (investigación en `docs/INVESTIGACION-1.0.md`:
 edición de audio profunda, diseño sonoro y MIDI profundo, con
 prioridad a la mejor calidad de audio posible).
 
