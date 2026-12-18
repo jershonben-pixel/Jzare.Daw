@@ -14829,7 +14829,7 @@ private:
         g.drawText (pista->nombre, nombre.reduced (8, 0),
                     juce::Justification::centredLeft, false);
         const auto zonas = zonasInspector();
-        auto barra = [&g, &tema, pista] (juce::Rectangle<int> zona,
+        auto barra = [&g, &tema, pista, this] (juce::Rectangle<int> zona,
                                          const char* etiqueta, float valor,
                                          const juce::String& texto)
         {
