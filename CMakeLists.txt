@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(JzareDAW VERSION 0.5.0 LANGUAGES C CXX)
+project(JzareDAW VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,6 +28,10 @@ juce_add_gui_app(JzareDAW
 target_sources(JzareDAW PRIVATE
     src/Main.cpp
 )
+
+if (MSVC)
+    target_compile_options(JzareDAW PRIVATE /utf-8)
+endif()
 
 target_compile_definitions(JzareDAW PRIVATE
     JUCE_WEB_BROWSER=0

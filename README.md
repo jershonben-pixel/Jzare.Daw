@@ -36,8 +36,9 @@ web y PC. Incluye los dos plugins VST3 de la casa:
 - Automatización de volumen, paneo y parámetros de efectos.
 - Edición de audio: cortar, recortar, fundidos, warp (estirar sin cambiar el
   tono) y cambio de tono.
-- Importar WAV/MP3/FLAC, exportar mezcla WAV/MP3, guardar proyectos y
-  sincronizarlos con Jzare App y Jzare Web.
+- Importar WAV/MP3/FLAC, exportar mezcla WAV y pistas WAV (stems),
+  guardar y abrir proyectos `.jzare` y sincronizarlos con Jzare App y
+  Jzare Web.
 - Barra de menú: Archivo, Editar, Ver, Insertar, Pista, Opciones, Acciones,
   Ayuda. Deshacer/rehacer y guardado automático.
 
@@ -59,8 +60,30 @@ Temas detallados incluidos (ver `docs/TEMAS.md`):
 
 ## Estado
 
-Etapa 1: estructura del proyecto, esqueleto compilable (C++ con JUCE y CMake)
-y especificación de diseño. Las funciones se construyen por etapas.
+Versión 0.6.0. Novedades de esta versión:
+
+- Reproducción real de patrones y notas del piano roll (antes solo sonaba
+  el metrónomo): la interfaz publica una foto del proyecto y el hilo de
+  audio la renderiza sin tocar las pistas vivas.
+- Limitador de seguridad en el master (después del plugin VST3) y
+  protección contra muestras no finitas.
+- Abrir proyectos `.jzare` (Archivo o Ctrl+O), exportar la mezcla
+  completa a WAV y stems con el sonido real de cada pista.
+- El autoguardado se recupera al abrir el DAW; guardar versión ya no
+  sobrescribe versiones anteriores tras reiniciar.
+- Cuenta de entrada real de un compás al grabar, duplicar pista
+  (Ctrl+D) y atajos: Espacio reproducir/parar, Ctrl+S guardar,
+  Ctrl+O abrir, Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z deshacer/rehacer.
+- Guardado completo del proyecto (tempo, master, metrónomo, tema,
+  automatización y todos los campos de pista) con valores validados
+  al cargar.
+- Correcciones de seguridad: plugin VST3 re-preparado al cambiar
+  muestreo/bloque, cargas asíncronas sin punteros colgantes y
+  deshacer que ya no registra el estado después del cambio.
+
+Pendiente conocido: la grabación de audio/MIDI todavía no captura
+señal (el dispositivo se abre sin entradas) y el plugin VST3 es un
+solo insert global; son la siguiente etapa.
 
 ## Compilar
 
