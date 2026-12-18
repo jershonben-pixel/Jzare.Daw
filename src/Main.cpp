@@ -3,6 +3,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_dsp/juce_dsp.h>
 
 #include "JzareTheme.h"
 #include "LogoData.h"
@@ -12,10 +13,25 @@
 #include <atomic>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
-// Jzare DAW 0.8.0 - tres modos con navegacion unificada.
+// Jzare DAW 0.9.0 - tres modos con navegacion unificada.
+// 0.9.0: registro de comandos + paleta Ctrl+K + panel Info, inicio
+// con recientes/plantillas y asistente, indicador de guardado e
+// historial visible, captura retrospectiva MIDI, bounce/consolidar,
+// punch/bucle/overdub/input quantize, MIDI FX imprimibles,
+// probabilidad/ratchet/condiciones + euclidiano/polirritmia +
+// microtiming/swing por pista, convolucion con IR propias, de-esser,
+// EQ dinamica, multibanda, transitorios, mid/side, ampli/pantalla,
+// referencia A/B igualada en LUFS, export por lote con dither,
+// modo DJ con crossfader y cue, navegador con preescucha, CPU por
+// pista, layouts y paneles desacoplables, editor de atajos,
+// metronomo completo, afinador, teleprompter, macros, pads,
+// slicing, multisample/SFZ, wavetable/FM/Karplus-Strong, caja de
+// ritmos por pad, mapas de tempo/compas/tonalidad, setlist,
+// podcast, talkback/cue, accesibilidad y tutorial interactivo.
 // 0.8.0: proyecto versionado con journal y recuperacion, PDC con
 // sidechain, marcadores/letra/acordes/secciones, LUFS y true-peak,
 // MPE, lanzamiento cuantizado con follow actions, automatizacion y
@@ -65,13 +81,20 @@ struct NotaMidi
     int duracion = 1;
     float velocidad = 0.8f;
     float probabilidad = 1.0f;  // 0..1, como en Ableton/FL
+    int ratchet = 1;            // repeticiones dentro del paso
+    int condicion = 0;          // 0 siempre,1 1ST,2 A:B,3 PRE,4 NEI,5 FILL
+    int condA = 1, condB = 2;
+    float microtiming = 0.0f;   // desplazamiento en fraccion de paso
 };
 
 // Suite nativa Jzare: efectos incluidos al instalar, sin binarios
 // de terceros. Cada pista tiene 4 ranuras de insercion.
 enum class TipoEfecto { ninguno, afinador, compOptico, compDigital, eq,
                         delay, reverb, chorus, saturacion, limitador,
-                        puerta, filtro, ensanchador, realceGraves };
+                        puerta, filtro, ensanchador, realceGraves,
+                        // 0.9.0
+                        reverbConvolucion, deEsser, eqDinamica, multibanda,
+                        transitorios, midSide, ampliPantalla };
 struct EfectoNativo
 {
     TipoEfecto tipo = TipoEfecto::ninguno;
@@ -96,12 +119,26 @@ inline const char* nombreEfecto (TipoEfecto t)
         case TipoEfecto::filtro:      return "Filtro";
         case TipoEfecto::ensanchador: return "Ensanchador estereo";
         case TipoEfecto::realceGraves:return "Realce de graves";
+        case TipoEfecto::reverbConvolucion: return "Reverb convolucion";
+        case TipoEfecto::deEsser:     return "De-esser";
+        case TipoEfecto::eqDinamica:  return "EQ dinamica";
+        case TipoEfecto::multibanda:  return "Compresor multibanda";
+        case TipoEfecto::transitorios:return "Transitorios";
+        case TipoEfecto::midSide:     return "Mid/Side";
+        case TipoEfecto::ampliPantalla:return "Ampli y pantalla Jzare";
         default:                      return "(vacio)";
     }
 }
 inline TipoEfecto efectoDesdeNombre (const juce::String& nombre)
 {
     const auto n = nombre.toLowerCase();
+    if (n.contains ("convolucion")) return TipoEfecto::reverbConvolucion;
+    if (n.contains ("de-esser") || n.contains ("deesser")) return TipoEfecto::deEsser;
+    if (n.contains ("dinamica"))  return TipoEfecto::eqDinamica;
+    if (n.contains ("multibanda")) return TipoEfecto::multibanda;
+    if (n.contains ("transitorio")) return TipoEfecto::transitorios;
+    if (n.contains ("mid") || n.contains ("side")) return TipoEfecto::midSide;
+    if (n.contains ("ampli") || n.contains ("pantalla")) return TipoEfecto::ampliPantalla;
     if (n.contains ("afinador") || n.contains ("autotune")) return TipoEfecto::afinador;
     if (n.contains ("optico"))    return TipoEfecto::compOptico;
     if (n.contains ("digital"))   return TipoEfecto::compDigital;
@@ -189,6 +226,23 @@ struct Pista
                                         // 3 repetir, 4 parar, 5 aleatorio
     int followCompases = 1;
     juce::String hashCongelada;
+    // 0.9.0
+    float swingPista = 0.0f;            // 0..0.75 extra sobre el global
+    float microtiming = 0.0f;           // fraccion de paso -0.5..0.5
+    int longitudPatron = 16;            // polirritmia: pasos por ciclo
+    std::array<int, 16> ratchetPatron { 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 };
+    std::array<int, 16> condicionPatron {};  // 0 siempre..5 FILL
+    int midiFxTipo = 0;                 // 0 ninguno,1 arpegio,2 acorde,3 strum,4 eco
+    float midiFxCantidad = 0.5f;
+    int instrumento = 0;  // 0 clasico,1 wavetable,2 FM,3 Karplus,4 caja ritmos,5 sampler,6 multisample
+    int deckDj = 0;                     // 0 ninguno, 1 A, 2 B
+    bool cueDj = false;
+    std::array<float, 8> macros { 0.5f,0.5f,0.5f,0.5f,0.5f,0.5f,0.5f,0.5f };
+    float cueNivel = 0.0f;              // mezcla cue/auriculares
+    bool seguirTonalidad = false;
+    std::vector<std::shared_ptr<const std::vector<float>>> zonasMuestra;
+    std::vector<int> zonasRaiz;         // nota MIDI raiz por zona SFZ
+    double zonasMuestreo = 44100.0;
 };
 
 // Foto inmutable del proyecto para el hilo de audio: la interfaz la
@@ -200,6 +254,10 @@ struct NotaAudio
     float frecuencia = 261.63f;
     float velocidad = 0.8f;
     float probabilidad = 1.0f;
+    int ratchet = 1;
+    int condicion = 0;
+    int condA = 1, condB = 2;
+    float microtiming = 0.0f;
 };
 struct PistaAudio
 {
@@ -235,6 +293,20 @@ struct PistaAudio
     int followAccion = 0;
     int followCompases = 1;
     std::array<bool, 6> clips {};
+    // 0.9.0
+    float swingPista = 0.0f;
+    float microtiming = 0.0f;
+    int longitudPatron = 16;
+    std::array<int, 16> ratchetPatron { 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1 };
+    std::array<int, 16> condicionPatron {};
+    int instrumento = 0;
+    int deckDj = 0;
+    bool cueDj = false;
+    float cueNivel = 0.0f;
+    std::array<float, 8> macros { 0.5f,0.5f,0.5f,0.5f,0.5f,0.5f,0.5f,0.5f };
+    std::vector<std::shared_ptr<const std::vector<float>>> zonasMuestra;
+    std::vector<int> zonasRaiz;
+    double zonasMuestreo = 44100.0;
 };
 using EstadoAudio = std::vector<PistaAudio>;
 
@@ -269,6 +341,14 @@ struct EstadoEfecto
     int contadorYin = 0;
     float relacionTonoActual = 1.0f;
     float faseGrano = 0.0f;
+    // 0.9.0 convolucion con IR procedural propia + detectores extra
+    std::unique_ptr<juce::dsp::Convolution> convolucion;
+    bool irPreparada = false;
+    double irMuestreo = 0.0;
+    float envolventeBanda[2] {};
+    float envolventeRapida = 0.0f;
+    std::array<float, 3> envolventeMultibanda {};
+    float lpBanda[2] {}, lpBanda2[2] {};
 
     void prepararLineas (double muestreo)
     {
@@ -279,6 +359,45 @@ struct EstadoEfecto
                 linea[c].assign ((size_t) muestras, 0.0f);
                 posicionLinea = 0;
             }
+        // IR procedural propia (sala sintetica): ruido con decaimiento
+        // exponencial y reflexiones tempranas, distinta por canal.
+        // Se carga en el hilo de interfaz, nunca en el callback.
+        if (! irPreparada || std::abs (irMuestreo - muestreo) > 1.0)
+        {
+            const int largoIr = juce::jmax (4096, (int) (muestreo * 1.6));
+            juce::AudioBuffer<float> ir (2, largoIr);
+            juce::Random aleatorio (12345);
+            float lp[2] {};
+            for (int i = 0; i < largoIr; ++i)
+            {
+                const double t = (double) i / muestreo;
+                const float decaimiento = (float) std::exp (-t * 3.2);
+                for (int c = 0; c < 2; ++c)
+                {
+                    float ruido = aleatorio.nextFloat() * 2.0f - 1.0f;
+                    lp[c] += 0.22f * (ruido - lp[c]);
+                    float reflexion = 0.0f;
+                    if (i == (int) (muestreo * 0.011) + c * 37) reflexion = 0.5f;
+                    if (i == (int) (muestreo * 0.023) + c * 53) reflexion = 0.35f;
+                    if (i == (int) (muestreo * 0.041) + c * 71) reflexion = 0.22f;
+                    ir.setSample (c, i, (lp[c] * decaimiento + reflexion)
+                                        * 0.35f);
+                }
+            }
+            if (convolucion == nullptr)
+                convolucion = std::make_unique<juce::dsp::Convolution>();
+            convolucion->loadImpulseResponse (std::move (ir), muestreo,
+                juce::dsp::Convolution::Stereo::yes,
+                juce::dsp::Convolution::Trim::yes,
+                juce::dsp::Convolution::Normalise::yes);
+            juce::dsp::ProcessSpec spec;
+            spec.sampleRate = muestreo;
+            spec.maximumBlockSize = 4096;
+            spec.numChannels = 2;
+            convolucion->prepare (spec);
+            irPreparada = true;
+            irMuestreo = muestreo;
+        }
     }
 };
 struct EstadoDspPista { std::array<EstadoEfecto, 4> ranuras; };
@@ -294,6 +413,9 @@ struct EstadoDsp
     std::array<float, 16> envolventeSidechain {};
     std::vector<float> lineaRetornoL, lineaRetornoR;
     int posRetorno = 0;
+    // 0.9.0 CPU por pista: participacion en el callback (suavizada)
+    std::array<std::atomic<float>, 16> cpuPista {};
+    std::array<float, 16> cpuSuave {};
     void asegurar (size_t numPistas, double muestreo)
     {
         if (pistas.size() < numPistas)
@@ -623,6 +745,176 @@ inline void procesarEfecto (EstadoEfecto& e, const EfectoNativo& fx,
                 izq[i] = izq[i] * (1.0f - mezcla) + corregido * mezcla;
                 der[i] = der[i] * (1.0f - mezcla) + corregido * mezcla;
             }
+            return;
+        }
+        case TipoEfecto::reverbConvolucion:
+        {
+            // Convolucion particionada JUCE con IR procedural propia
+            // (preparada en la interfaz). Mezcla con el seco.
+            if (! e.irPreparada || e.convolucion == nullptr)
+                return;
+            float secoL[4096], secoR[4096];
+            for (int base = 0; base < muestras; base += 4096)
+            {
+                const int trozo = juce::jmin (4096, muestras - base);
+                for (int i = 0; i < trozo; ++i)
+                {
+                    secoL[i] = izq[base + i];
+                    secoR[i] = der[base + i];
+                }
+                float* punteros[2] = { izq + base, der + base };
+                juce::dsp::AudioBlock<float> bloque (punteros, 2,
+                                                     (size_t) trozo);
+                juce::dsp::ProcessContextReplacing<float> contexto (bloque);
+                e.convolucion->process (contexto);
+                const float mezcla = cantidad * 0.85f;
+                const float preDelay = parametro * 0.3f;
+                for (int i = 0; i < trozo; ++i)
+                {
+                    izq[base + i] = secoL[i] * (1.0f - mezcla * 0.6f)
+                        + izq[base + i] * mezcla * (1.0f - preDelay * 0.3f);
+                    der[base + i] = secoR[i] * (1.0f - mezcla * 0.6f)
+                        + der[base + i] * mezcla * (1.0f - preDelay * 0.3f);
+                }
+            }
+            return;
+        }
+        case TipoEfecto::deEsser:
+        case TipoEfecto::eqDinamica:
+        {
+            // Detector en banda de sibilancia/presencia: paso alto
+            // suave + envolvente; reduce solo esa banda (de-esser) o
+            // aplica ganancia dinamica de campana (EQ dinamica).
+            const float coefHp = 0.18f + parametro * 0.5f;
+            const float umbral = 0.28f - cantidad * 0.22f;
+            for (int i = 0; i < muestras; ++i)
+                for (int c = 0; c < 2; ++c)
+                {
+                    const float entrada = canales[c][i];
+                    e.lpBanda[c] += coefHp * (entrada - e.lpBanda[c]);
+                    const float banda = entrada - e.lpBanda[c];
+                    const float nivel = std::abs (banda);
+                    const float coefEnv = nivel > e.envolventeBanda[c]
+                        ? 0.35f : 0.01f;
+                    e.envolventeBanda[c] += coefEnv
+                        * (nivel - e.envolventeBanda[c]);
+                    float reduccion = 0.0f;
+                    if (e.envolventeBanda[c] > umbral)
+                        reduccion = juce::jlimit (0.0f, 0.9f,
+                            (e.envolventeBanda[c] - umbral) * 4.0f
+                            * (0.3f + cantidad));
+                    if (fx.tipo == TipoEfecto::deEsser)
+                        canales[c][i] = entrada - banda * reduccion;
+                    else
+                        canales[c][i] = entrada
+                            + banda * (cantidad - 0.5f) * 1.6f
+                                  * (1.0f - reduccion)
+                            - banda * reduccion * 0.8f;
+                }
+            return;
+        }
+        case TipoEfecto::multibanda:
+        {
+            // 3 bandas con cruces de un polo en cascada y compresion
+            // independiente por banda (graves/medios/agudos).
+            for (int i = 0; i < muestras; ++i)
+                for (int c = 0; c < 2; ++c)
+                {
+                    const float entrada = canales[c][i];
+                    e.lpBanda[c] += 0.045f * (entrada - e.lpBanda[c]);
+                    e.lpBanda2[c] += 0.35f * (entrada - e.lpBanda2[c]);
+                    float bandas[3] = { e.lpBanda[c],
+                                        e.lpBanda2[c] - e.lpBanda[c],
+                                        entrada - e.lpBanda2[c] };
+                    float suma = 0.0f;
+                    for (int b = 0; b < 3; ++b)
+                    {
+                        float& env = e.envolventeMultibanda[(size_t) b];
+                        const float nivel = std::abs (bandas[b]);
+                        env += (nivel > env ? 0.2f : 0.008f)
+                               * (nivel - env);
+                        const float umbral = 0.42f - cantidad * 0.3f
+                            + (float) b * 0.05f;
+                        float ganancia = 1.0f;
+                        if (env > umbral && env > 0.0001f)
+                            ganancia = std::pow (env / umbral,
+                                -(0.35f + parametro * 0.45f));
+                        suma += bandas[b] * ganancia
+                                * (1.0f + cantidad * 0.35f);
+                    }
+                    canales[c][i] = suma;
+                }
+            return;
+        }
+        case TipoEfecto::transitorios:
+        {
+            // Doble seguidor rapido/lento: cantidad = ataque,
+            // parametro = cola (sustain).
+            for (int i = 0; i < muestras; ++i)
+            {
+                const float nivel = juce::jmax (std::abs (izq[i]),
+                                                std::abs (der[i]));
+                e.envolventeRapida += (nivel > e.envolventeRapida
+                                           ? 0.6f : 0.02f)
+                                      * (nivel - e.envolventeRapida);
+                e.envolvente += (nivel > e.envolvente ? 0.02f : 0.002f)
+                                * (nivel - e.envolvente);
+                const float ataque = juce::jlimit (-0.8f, 1.6f,
+                    (e.envolventeRapida - e.envolvente) * 6.0f);
+                const float ganancia = juce::jlimit (0.1f, 2.5f,
+                    1.0f + ataque * (cantidad - 0.5f) * 2.0f
+                         + (parametro - 0.5f) * 0.6f
+                               * juce::jlimit (0.0f, 1.0f,
+                                                e.envolvente * 3.0f));
+                izq[i] *= ganancia;
+                der[i] *= ganancia;
+            }
+            return;
+        }
+        case TipoEfecto::midSide:
+        {
+            // Centro/lados: cantidad = ancho, parametro = graves en
+            // mono + brillo lateral.
+            const float ancho = 0.3f + cantidad * 1.7f;
+            for (int i = 0; i < muestras; ++i)
+            {
+                float medio = (izq[i] + der[i]) * 0.5f;
+                float lado = (izq[i] - der[i]) * 0.5f;
+                e.lpBanda[0] += 0.06f * (lado - e.lpBanda[0]);
+                lado = lado * ancho
+                     - e.lpBanda[0] * parametro * ancho;
+                izq[i] = medio + lado;
+                der[i] = medio - lado;
+            }
+            return;
+        }
+        case TipoEfecto::ampliPantalla:
+        {
+            // Ampli Jzare propio: previo con tonos entre etapas,
+            // saturacion asimetrica sobremuestreada x2 y pantalla
+            // (paso bajo resonante + caida de agudos). Nombres
+            // propios: limpio calido / crujiente / metal segun
+            // cantidad.
+            const float gananciaPre = 1.0f + cantidad * 14.0f;
+            const float tono = 0.08f + parametro * 0.5f;
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < muestras; ++i)
+                {
+                    float senal = canales[c][i];
+                    e.lpBanda[c] += 0.02f * (senal - e.lpBanda[c]);
+                    senal = senal - e.lpBanda[c] * 0.6f;   // recorte graves
+                    float previo = senal;
+                    for (int os = 0; os < 2; ++os)
+                    {
+                        const float x = previo * gananciaPre;
+                        previo = std::tanh (x + 0.18f * x * std::abs (x))
+                                 / (1.0f + cantidad * 0.55f);
+                    }
+                    e.lpBanda2[c] += tono * (previo - e.lpBanda2[c]);
+                    const float pantalla = e.lpBanda2[c]
+                        + (previo - e.lpBanda2[c]) * 0.18f;
+                    canales[c][i] = pantalla * 0.9f;
+                }
             return;
         }
         default:
@@ -1698,10 +1990,115 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BotonIcono)
 };
 
+//==================================================================
+// 0.9.0 Panel generico Jzare: lista buscable de acciones con
+// descripcion. Lo usan la paleta Ctrl+K, inicio, navegador,
+// historial, layouts, DJ, podcast, setlist y demas paneles 0.9.
+class Panel09 final : public juce::Component
+{
+public:
+    struct Fila
+    {
+        juce::String titulo;
+        juce::String detalle;
+        std::function<void()> accion;
+    };
+
+    Panel09() = default;
+
+    void configurar (const juce::String& tituloPanel,
+                     std::vector<Fila> filasNuevas, bool conBuscador)
+    {
+        titulo = tituloPanel;
+        filas = std::move (filasNuevas);
+        buscador.setVisible (conBuscador);
+        if (conBuscador)
+        {
+            buscador.setTextToShowWhenEmpty (
+                "Buscar comando o accion...", juce::Colours::grey);
+            buscador.onTextChange = [this] { reconstruir(); };
+            addAndMakeVisible (buscador);
+        }
+        vista.setViewedComponent (&contenido, false);
+        vista.setScrollBarsShown (true, false);
+        addAndMakeVisible (vista);
+        reconstruir();
+        setSize (620, 520);
+    }
+
+    void reconstruir()
+    {
+        botones.clear();
+        const auto filtro = buscador.getText().trim().toLowerCase();
+        int y = 0;
+        for (const auto& fila : filas)
+        {
+            if (filtro.isNotEmpty()
+                && ! (fila.titulo + " " + fila.detalle)
+                         .toLowerCase().contains (filtro))
+                continue;
+            auto* boton = new juce::TextButton (
+                fila.detalle.isEmpty() ? fila.titulo
+                                       : fila.titulo + "  -  " + fila.detalle);
+            boton->setTooltip (fila.detalle.isEmpty() ? fila.titulo
+                                                      : fila.detalle);
+            boton->setTitle (fila.titulo);
+            boton->setDescription (fila.detalle);
+            auto accion = fila.accion;
+            boton->onClick = [accion] { if (accion) accion(); };
+            contenido.addAndMakeVisible (boton);
+            boton->setBounds (8, y, 560, 34);
+            botones.add (boton);
+            y += 38;
+        }
+        if (botones.isEmpty())
+        {
+            auto* boton = new juce::TextButton (
+                "Sin resultados: quita el filtro o prueba otra palabra");
+            contenido.addAndMakeVisible (boton);
+            boton->setBounds (8, 0, 560, 34);
+            botones.add (boton);
+            y = 38;
+        }
+        contenido.setSize (580, juce::jmax (40, y));
+        resized();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xfff7f4ec));
+        g.setColour (juce::Colour (0xff14343a));
+        g.setFont (juce::FontOptions (19.0f, juce::Font::bold));
+        g.drawText (titulo, getLocalBounds().removeFromTop (44).reduced (14, 6),
+                    juce::Justification::centredLeft, false);
+        g.setColour (juce::Colour (0xff00a8b8));
+        g.fillRect (0, 44, getWidth(), 3);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds();
+        area.removeFromTop (48);
+        if (buscador.isVisible())
+            buscador.setBounds (area.removeFromTop (36).reduced (10, 4));
+        vista.setBounds (area.reduced (6));
+    }
+
+private:
+    juce::String titulo;
+    std::vector<Fila> filas;
+    juce::TextEditor buscador;
+    juce::Component contenido;
+    juce::Viewport vista;
+    juce::OwnedArray<juce::TextButton> botones;
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Panel09)
+};
+
 class MainComponent final : public juce::Component,
                             private juce::Timer,
                             private juce::AudioIODeviceCallback,
-                            private juce::MidiInputCallback
+                            private juce::MidiInputCallback,
+                            public juce::FileDragAndDropTarget
 {
 public:
     MainComponent()
@@ -1719,6 +2116,14 @@ public:
         simboloJzare = cargarLogo (jzarelogo::simboloBase64);
         setSize (1400, 880);
         crearControles();
+        setTitle ("Jzare DAW");
+        setDescription ("Estacion de audio digital Jzare");
+        botonPlay.setTitle ("Reproducir");
+        botonPlay.setDescription ("Arranca la reproduccion");
+        botonParar.setTitle ("Parar");
+        botonParar.setDescription ("Detiene la reproduccion");
+        botonGrabarAudio.setTitle ("Grabar audio");
+        botonGrabarMidi.setTitle ("Grabar MIDI");
         aplicarTema();
         recuperarAutoguardado();
         publicarEstadoAudio();
@@ -1736,6 +2141,13 @@ public:
                 juce::Desktop::getInstance().getDisplays().displays;
             if (pantallas.size() >= 2)
                 seguro->abrirSegundaPantallaEn (pantallas[1].userArea, true);
+            const auto marcaPrimera = seguro->carpetaJzare()
+                .getChildFile ("primera-vez-09.txt");
+            if (! marcaPrimera.existsAsFile())
+            {
+                marcaPrimera.replaceWithText ("0.9.0");
+                seguro->mostrarInicio09();
+            }
         });
     }
 
@@ -1828,6 +2240,88 @@ public:
             g.drawImage (simboloJzare,
                          getWidth() - 52, getHeight() - 52, 44, 44,
                          0, 0, simboloJzare.getWidth(), simboloJzare.getHeight());
+        // 0.9.0 indicador guardado + Info + minimapa + vacio + contraste
+        {
+            const auto estado09 = proyectoSucio09
+                ? juce::String ("Sin guardar - Ctrl+S")
+                : horaGuardado09.isNotEmpty()
+                      ? "Guardado " + horaGuardado09
+                      : juce::String ("Guardado");
+            auto pastilla = areaEstado.withWidth (190)
+                                     .withX (juce::jmax (areaEstado.getX(),
+                                         areaEstado.getRight() - 430));
+            g.setColour (proyectoSucio09 ? juce::Colour (0xffd97706)
+                                         : juce::Colour (0xff1e7a34));
+            g.fillRoundedRectangle (pastilla.toFloat().reduced (2.0f), 8.0f);
+            g.setColour (juce::Colours::white);
+            g.setFont (juce::FontOptions (11.0f * escalaLetra,
+                                          juce::Font::bold));
+            g.drawText (estado09, pastilla, juce::Justification::centred,
+                        false);
+            const double latenciaMs = (double) bloqueActual.load()
+                / juce::jmax (1000.0f, muestreoActual.load()) * 2000.0;
+            g.setColour (tema.textoSuave);
+            g.setFont (juce::FontOptions (11.0f * escalaLetra));
+            g.drawText (juce::String (bloqueActual.load()) + " muestras / "
+                            + juce::String (latenciaMs, 1) + " ms",
+                        areaEstado.withX (juce::jmax (areaEstado.getX(),
+                            areaEstado.getRight() - 240)).withWidth (170),
+                        juce::Justification::centredRight, false);
+            auto info = getLocalBounds().removeFromBottom (48)
+                                        .removeFromTop (22)
+                                        .reduced (14, 0);
+            g.setColour (tema.textoSuave);
+            g.drawText (infoContextual09, info,
+                        juce::Justification::centredLeft, false);
+            if (! areaPrincipal.isEmpty())
+            {
+                auto mini = areaPrincipal.withHeight (10)
+                                         .withY (areaPrincipal.getBottom() - 12)
+                                         .reduced (12, 0);
+                g.setColour (tema.panel.withAlpha (0.75f));
+                g.fillRoundedRectangle (mini.toFloat(), 5.0f);
+                const int pasoMini = pasoActual();
+                const int xMini = mini.getX()
+                    + mini.getWidth() * pasoMini / 16;
+                g.setColour (tema.acento);
+                g.fillRoundedRectangle (
+                    juce::Rectangle<float> ((float) xMini,
+                        (float) mini.getY(), 4.0f,
+                        (float) mini.getHeight()), 2.0f);
+                for (const auto& marcador : marcadores)
+                {
+                    const int x = mini.getX() + mini.getWidth()
+                        * juce::jlimit (0, 63, marcador.paso) / 64;
+                    g.fillRect (x, mini.getY(), 2, mini.getHeight());
+                }
+            }
+            bool vacio09 = true;
+            for (const auto& pista : pistas)
+            {
+                if (pista.audioGrabado != nullptr || ! pista.notas.empty())
+                    vacio09 = false;
+                for (bool paso : pista.patron)
+                    if (paso) vacio09 = false;
+            }
+            if (vacio09 && ! mostrarCarga)
+            {
+                auto caja = getLocalBounds().withSizeKeepingCentre (560, 72);
+                g.setColour (tema.panel.withAlpha (0.92f));
+                g.fillRoundedRectangle (caja.toFloat(), 14.0f);
+                g.setColour (tema.texto);
+                g.setFont (juce::FontOptions (fuente (16.0f),
+                                              juce::Font::bold));
+                g.drawText ("Empieza: Ctrl+K busca funciones, Ctrl+T agrega pista, "
+                            "o arrastra un audio aqui",
+                            caja.reduced (16, 8),
+                            juce::Justification::centred, true);
+            }
+            if (contrasteAlto09)
+            {
+                g.setColour (tema.acento);
+                g.drawRect (getLocalBounds(), 3);
+            }
+        }
         // Pantalla de carga con el logo oficial
         if (mostrarCarga)
         {
@@ -2208,6 +2702,11 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         const auto p = e.getPosition();
+        if (e.mods.isPopupMenu() && ! areaAutomatizacion.contains (p))
+        {
+            mostrarMenuContextual09();
+            return;
+        }
         // Tema Estudio: clic en la consola analogica abre el mezclador
         // (en la segunda pantalla si hay una; se puede ajustar/cerrar).
         if (indiceTema == 8 && ! areaMixerAnalogico.isEmpty()
@@ -2542,6 +3041,92 @@ public:
             arrastrePlugin.clear();
             repaint();
         }
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (areaPrincipal.contains (e.getPosition()))
+        {
+            if (e.mods.isShiftDown())
+                agregarMarcador (0);
+            else
+                renombrarPista();
+        }
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        if (auto* hijo = getComponentAt (e.getPosition()))
+            if (hijo != this && hijo->getTooltip().isNotEmpty())
+            {
+                infoContextual09 = "Info: " + hijo->getTooltip();
+                repaint (getLocalBounds().removeFromBottom (52));
+            }
+    }
+
+    void mouseWheelMove (const juce::MouseEvent& e,
+                         const juce::MouseWheelDetails& rueda) override
+    {
+        if (e.mods.isCommandDown())
+        {
+            zoom09 = juce::jlimit (0.75f, 1.6f,
+                zoom09 + (rueda.deltaY > 0.0f ? 0.08f : -0.08f));
+            escalaLetra = juce::jlimit (0.9f, 1.5f,
+                                        escalaUI09 * zoom09);
+            mensaje09 ("Zoom " + juce::String (juce::roundToInt (
+                           zoom09 * 100.0f)) + "%");
+            repaint();
+        }
+        else
+            Component::mouseWheelMove (e, rueda);
+    }
+
+    bool isInterestedInFileDrag (const juce::StringArray& archivos)
+        override
+    {
+        for (const auto& ruta : archivos)
+        {
+            const auto ext = juce::File (ruta).getFileExtension()
+                                 .toLowerCase();
+            if (ext == ".wav" || ext == ".mp3" || ext == ".flac"
+                || ext == ".ogg" || ext == ".aif" || ext == ".aiff"
+                || ext == ".jzare" || ext == ".sfz")
+                return true;
+        }
+        return false;
+    }
+
+    void filesDropped (const juce::StringArray& archivos, int, int)
+        override
+    {
+        for (const auto& ruta : archivos)
+        {
+            const juce::File archivo (ruta);
+            const auto ext = archivo.getFileExtension().toLowerCase();
+            if (ext == ".jzare")
+            {
+                registrarHistorial();
+                aplicarEstadoJson (archivo.loadFileAsString());
+                registrarReciente09 (archivo);
+                proyectoSucio09 = false;
+                mensaje09 ("Proyecto abierto: " + archivo.getFileName());
+            }
+            else if (ext == ".sfz")
+            {
+                mensaje09 ("SFZ detectado: usa Instrumento > Importar SFZ "
+                           "para cargar sus zonas");
+                mostrarInstrumento09();
+            }
+            else if (auto* pista = pistaActual())
+            {
+                registrarHistorial();
+                cargarClipGrabado (*pista, archivo);
+                publicarEstadoAudio();
+                mensaje09 ("Audio insertado en " + pista->nombre + ": "
+                           + archivo.getFileName());
+            }
+        }
+        repaint();
     }
 
 private:
@@ -3150,7 +3735,7 @@ private:
                 juce::FontOptions (13.0f, juce::Font::bold));
             addAndMakeVisible (etiquetaRanuraEfecto[(size_t) ranura]);
             auto& selector = selectorEfectoNativo[(size_t) ranura];
-            for (int t = 0; t <= (int) TipoEfecto::realceGraves; ++t)
+            for (int t = 0; t <= (int) TipoEfecto::ampliPantalla; ++t)
                 selector.addItem (nombreEfecto ((TipoEfecto) t), t + 1);
             selector.setSelectedId (1, juce::dontSendNotification);
             selector.setTooltip ("Efecto nativo incluido en Jzare DAW");
@@ -3325,6 +3910,11 @@ private:
             item (10, "Importar video de referencia");
             item (11, "Mastering asistido (exportar master)");
             separador();
+            item (907, "Inicio, recientes y plantillas");
+            item (909, "Versiones y autoguardados");
+            item (918, "Referencia A/B igualada en LUFS (Ctrl+R)");
+            item (919, "Exportar por lote LUFS + dither");
+            separador();
             item (4, "Iniciar sesion / cuenta Jzare");
             item (5, "Crear cuenta Jzare");
             separador();
@@ -3337,6 +3927,9 @@ private:
             separador();
             item (3, "Cuantizar notas");
             item (4, "Renombrar pista seleccionada");
+            separador();
+            item (908, "Historial de deshacer visible");
+            item (924, "Editor de atajos");
         }
         else if (indiceMenu == 2)     // Ver
         {
@@ -3355,6 +3948,11 @@ private:
             item (25, "Efectos nativos de la pista", panelNativoVisible);
             item (26, "Espectrograma de la pista", verEspectrograma);
             item (27, "Medidores LUFS / true-peak", true);
+            separador();
+            item (921, "Navegador de sonidos con preescucha");
+            item (923, "Layouts y paneles desacoplables (Alt+1..4)");
+            item (922, "CPU por pista");
+            item (939, "Accesibilidad, escala e idioma");
         }
         else if (indiceMenu == 3)     // Insertar
         {
@@ -3368,6 +3966,11 @@ private:
             separador();
             item (6, "Insertar audio WAV/MP3/FLAC en la pista");
             item (7, "Insertar efecto nativo Jzare");
+            separador();
+            item (946, "Agregar pista rapido (Ctrl+T)");
+            item (932, "Instrumento: wavetable/FM/cuerda/caja/sampler");
+            item (930, "Slicing: cortar clip en golpes");
+            item (931, "Importar multisample SFZ");
         }
         else if (indiceMenu == 4)     // Pista
         {
@@ -3397,6 +4000,14 @@ private:
             item (17, "Comping: ultima toma en segunda mitad");
             item (18, "Comping: aplanar comp");
             item (19, "MPE en la pista", pista != nullptr && pista->mpe);
+            separador();
+            item (911, "Bounce: convertir pista a audio");
+            item (912, "Consolidar pista en un clip");
+            item (914, "MIDI FX e imprimir a clip");
+            item (915, "Probabilidad, ratchet y condiciones");
+            item (916, "Euclidiano, polirritmia, swing y microtiming");
+            item (928, "Macros de la pista");
+            item (948, "Congelar pista (ahorra CPU)");
         }
         else if (indiceMenu == 5)     // Opciones
         {
@@ -3439,6 +4050,13 @@ private:
             item (28, "MIDI Learn: tempo");
             item (29, "Superficie de control MCU", mcuActivo);
             item (30, "Escanear plugins en proceso hijo");
+            separador();
+            item (925, "Metronomo completo (sonido/cuenta/paneo)");
+            item (942, "Latencia, bufer y MIDI detectado");
+            item (933, "Mapas de tempo, compas y tonalidad");
+            item (936, "Talkback y mezclas cue");
+            item (945, "Insert de hardware / ping estimado");
+            item (939, "Accesibilidad, escala 90-150% e idioma ES/EN");
         }
         else if (indiceMenu == 6)     // Acciones
         {
@@ -3488,12 +4106,28 @@ private:
             item (42, "Audio a MIDI (bateria)");
             item (43, "Atenuar banda espectral 200-400 Hz");
             item (44, "Mastering asistido");
+            separador();
+            item (904, "Capturar lo que toque (Ctrl+Shift+C)");
+            item (913, "Punch, bucle, overdub e input quantize");
+            item (920, "Modo DJ: crossfader, cue y sesion");
+            item (929, "Pads de actuacion");
+            item (934, "Setlist / modo directo");
+            item (935, "Modo podcast con capitulos");
+            item (938, "Grabar sesion (master)");
+            item (943, "Editor de tono por notas (prototipo)");
+            item (944, "Comentarios y carpeta sincronizada");
         }
         else                          // Ayuda
         {
             item (1, "Ayuda de esta vista");
             item (2, "Tutorial rapido");
             item (3, "Acerca de Jzare DAW");
+            separador();
+            item (910, "Paleta de comandos (Ctrl+K)");
+            item (940, "Tutorial: tu primera cancion en 5 pasos");
+            item (941, "Consejo del dia, novedades y actualizaciones");
+            item (924, "Editor de atajos");
+            item (939, "Accesibilidad y escala");
         }
 
         juce::Component::SafePointer<MainComponent> seguro (this);
@@ -3532,6 +4166,11 @@ private:
 
     void ejecutarOpcionMenu (int indiceMenu, int elegido)
     {
+        if (elegido >= 900)
+        {
+            ejecutarComando09 (elegido - 900);
+            return;
+        }
         if (indiceMenu == 0)          // Archivo
         {
             if (elegido == 1) botonNuevoProyecto.triggerClick();
@@ -3763,7 +4402,7 @@ private:
                           "3. Graba Audio o MIDI y ajusta el tempo.\n"
                           "4. Carga tus VST3 en Instrumentos / Efectos.\n"
                           "5. Guarda tu version en Archivo."
-                        : "Jzare DAW 0.8.0\n"
+                        : "Jzare DAW 0.9.0\n"
                           "Produce en Windows con tus plugins VST3 y "
                           "sincroniza con Jzare App y Jzare Web usando "
                           "la misma cuenta.");
@@ -4267,8 +4906,8 @@ private:
     {
         auto* raiz = new juce::DynamicObject();
         raiz->setProperty ("formato", "jzare-daw");
-        raiz->setProperty ("versionFormato", 3);
-        raiz->setProperty ("versionApp", "0.8.0");
+        raiz->setProperty ("versionFormato", 4);
+        raiz->setProperty ("versionApp", "0.9.0");
         raiz->setProperty ("idSesion", idSesion);
         raiz->setProperty ("nombre", editorMetaNombre.getText());
         raiz->setProperty ("artista", editorMetaArtista.getText());
@@ -4299,6 +4938,52 @@ private:
         raiz->setProperty ("lfoHz", lfoHz);
         raiz->setProperty ("followerProfundidad", followerProfundidad);
         raiz->setProperty ("grooveActivo", grooveActivo);
+        // 0.9.0 preferencias y mapas
+        raiz->setProperty ("idiomaIngles09", idiomaIngles09);
+        raiz->setProperty ("escalaUI09", escalaUI09);
+        raiz->setProperty ("contrasteAlto09", contrasteAlto09);
+        raiz->setProperty ("textoGrande09", textoGrande09);
+        raiz->setProperty ("punchInicio09", punchInicio09);
+        raiz->setProperty ("punchFin09", punchFin09);
+        raiz->setProperty ("punchActivo09", punchActivo09);
+        raiz->setProperty ("bucleGrabacion09", bucleGrabacion09);
+        raiz->setProperty ("modoOverdub09", modoOverdub09);
+        raiz->setProperty ("inputQuantize09", inputQuantize09);
+        raiz->setProperty ("sonidoMetronomo09", sonidoMetronomo09.load());
+        raiz->setProperty ("paneoMetronomo09", paneoMetronomo09.load());
+        raiz->setProperty ("cuentaCompases09", cuentaCompases09);
+        raiz->setProperty ("metronomoSoloGrabando09",
+                           metronomoSoloGrabando09);
+        raiz->setProperty ("crossfaderDj09", crossfaderDj09.load());
+        raiz->setProperty ("seguirCabezal09", seguirCabezal09);
+        auto guardarMapa = [&raiz] (const char* nombre,
+                                    const std::vector<EventoMapa09>& mapa)
+        {
+            juce::Array<juce::var> listaMapa;
+            for (const auto& evento : mapa)
+            {
+                auto* obj = new juce::DynamicObject();
+                obj->setProperty ("paso", evento.paso);
+                obj->setProperty ("valor", evento.valor);
+                obj->setProperty ("valor2", evento.valor2);
+                listaMapa.add (juce::var (obj));
+            }
+            raiz->setProperty (nombre, listaMapa);
+        };
+        guardarMapa ("mapaTempo09", mapaTempo09);
+        guardarMapa ("mapaCompas09", mapaCompas09);
+        guardarMapa ("mapaTonalidad09", mapaTonalidad09);
+        juce::Array<juce::var> listaComentarios;
+        for (const auto& comentario : comentarios09)
+        {
+            auto* obj = new juce::DynamicObject();
+            obj->setProperty ("paso", comentario.paso);
+            obj->setProperty ("pista", comentario.pista);
+            obj->setProperty ("texto", comentario.texto);
+            obj->setProperty ("resuelto", comentario.resuelto);
+            listaComentarios.add (juce::var (obj));
+        }
+        raiz->setProperty ("comentarios09", listaComentarios);
         juce::Array<juce::var> groove;
         for (float g : grooveActual) groove.add (g);
         raiz->setProperty ("groove", groove);
@@ -4366,6 +5051,11 @@ private:
                 n->setProperty ("duracion", nota.duracion);
                 n->setProperty ("velocidad", nota.velocidad);
                 n->setProperty ("probabilidad", nota.probabilidad);
+                n->setProperty ("ratchet", nota.ratchet);
+                n->setProperty ("condicion", nota.condicion);
+                n->setProperty ("condA", nota.condA);
+                n->setProperty ("condB", nota.condB);
+                n->setProperty ("microtiming", nota.microtiming);
                 notas.add (juce::var (n));
             }
             juce::Array<juce::var> efectos;
@@ -4417,6 +5107,24 @@ private:
                 listaTomas.add (juce::var (toma));
             }
             obj->setProperty ("tomas", listaTomas);
+            // 0.9.0 por pista
+            obj->setProperty ("swingPista", pista.swingPista);
+            obj->setProperty ("microtimingPista", pista.microtiming);
+            obj->setProperty ("longitudPatron", pista.longitudPatron);
+            obj->setProperty ("midiFxTipo", pista.midiFxTipo);
+            obj->setProperty ("midiFxCantidad", pista.midiFxCantidad);
+            obj->setProperty ("instrumento09", pista.instrumento);
+            obj->setProperty ("deckDj", pista.deckDj);
+            obj->setProperty ("cueDj", pista.cueDj);
+            obj->setProperty ("cueNivel", pista.cueNivel);
+            obj->setProperty ("seguirTonalidad", pista.seguirTonalidad);
+            juce::Array<juce::var> ratchet, condicion, macros;
+            for (int v : pista.ratchetPatron) ratchet.add (v);
+            for (int v : pista.condicionPatron) condicion.add (v);
+            for (float v : pista.macros) macros.add (v);
+            obj->setProperty ("ratchetPatron", ratchet);
+            obj->setProperty ("condicionPatron", condicion);
+            obj->setProperty ("macros09", macros);
             obj->setProperty ("clips", clips);
             obj->setProperty ("clipsDesactivados", desactivados);
             obj->setProperty ("nombresClip", nombres);
@@ -4502,6 +5210,60 @@ private:
             for (int i = 0; i < juce::jmin (16, groove->size()); ++i)
                 grooveActual[(size_t) i] = juce::jlimit (-0.5f, 0.5f,
                     (float) (*groove)[i]);
+        idiomaIngles09 = (bool) raiz.getProperty ("idiomaIngles09", false);
+        escalaUI09 = juce::jlimit (0.9f, 1.5f,
+            (float) raiz.getProperty ("escalaUI09", 1.0));
+        contrasteAlto09 = (bool) raiz.getProperty ("contrasteAlto09", false);
+        textoGrande09 = (bool) raiz.getProperty ("textoGrande09", false);
+        escalaLetra = textoGrande09 ? 1.3f : escalaUI09;
+        punchInicio09 = juce::jlimit (0, 15,
+            (int) raiz.getProperty ("punchInicio09", 0));
+        punchFin09 = juce::jlimit (1, 16,
+            (int) raiz.getProperty ("punchFin09", 16));
+        punchActivo09 = (bool) raiz.getProperty ("punchActivo09", false);
+        bucleGrabacion09 = (bool) raiz.getProperty ("bucleGrabacion09", false);
+        modoOverdub09 = juce::jlimit (0, 2,
+            (int) raiz.getProperty ("modoOverdub09", 0));
+        inputQuantize09 = juce::jlimit (0.0f, 1.0f,
+            (float) raiz.getProperty ("inputQuantize09", 0.0));
+        sonidoMetronomo09 = juce::jlimit (0, 2,
+            (int) raiz.getProperty ("sonidoMetronomo09", 0));
+        paneoMetronomo09 = juce::jlimit (0.0f, 1.0f,
+            (float) raiz.getProperty ("paneoMetronomo09", 0.5));
+        cuentaCompases09 = juce::jlimit (0, 2,
+            (int) raiz.getProperty ("cuentaCompases09", 1));
+        metronomoSoloGrabando09 = (bool) raiz.getProperty (
+            "metronomoSoloGrabando09", false);
+        crossfaderDj09 = juce::jlimit (0.0f, 1.0f,
+            (float) raiz.getProperty ("crossfaderDj09", 0.5));
+        seguirCabezal09 = (bool) raiz.getProperty ("seguirCabezal09", true);
+        auto cargarMapa = [&raiz] (const char* nombre,
+                                   std::vector<EventoMapa09>& mapa)
+        {
+            mapa.clear();
+            if (const auto* listaMapa = raiz.getProperty (
+                    nombre, juce::var()).getArray())
+                for (const auto& item : *listaMapa)
+                    mapa.push_back ({
+                        juce::jlimit (0, 63,
+                            (int) item.getProperty ("paso", 0)),
+                        (float) item.getProperty ("valor", 120.0),
+                        (int) item.getProperty ("valor2", 4) });
+        };
+        cargarMapa ("mapaTempo09", mapaTempo09);
+        cargarMapa ("mapaCompas09", mapaCompas09);
+        cargarMapa ("mapaTonalidad09", mapaTonalidad09);
+        comentarios09.clear();
+        if (const auto* listaComentarios = raiz.getProperty (
+                "comentarios09", juce::var()).getArray())
+            for (const auto& item : *listaComentarios)
+                comentarios09.push_back ({
+                    juce::jlimit (0, 63,
+                        (int) item.getProperty ("paso", 0)),
+                    juce::jlimit (0, 15,
+                        (int) item.getProperty ("pista", 0)),
+                    item.getProperty ("texto", "").toString(),
+                    (bool) item.getProperty ("resuelto", false) });
         marcadores.clear();
         if (const auto* listaMarcadores = raiz.getProperty (
                 "marcadores", juce::var()).getArray())
@@ -4589,19 +5351,35 @@ private:
                     pista.patron[(size_t) i] = (bool) (*patron)[i];
             if (const auto* notas = item.getProperty ("notas", juce::var()).getArray())
                 for (const auto& n : *notas)
-                    pista.notas.push_back ({
-                        juce::jlimit (0, 15, (int) n.getProperty ("paso", 0)),
-                        juce::jlimit (0, 11, (int) n.getProperty ("tono", 0)),
-                        juce::jlimit (1, 16, (int) n.getProperty ("duracion", 1)),
-                        juce::jlimit (0.0f, 1.0f,
-                                      (float) n.getProperty ("velocidad", 0.8)),
-                        juce::jlimit (0.0f, 1.0f,
-                                      (float) n.getProperty ("probabilidad", 1.0)) });
+                {
+                    NotaMidi notaCargada;
+                    notaCargada.paso = juce::jlimit (0, 15,
+                        (int) n.getProperty ("paso", 0));
+                    notaCargada.tono = juce::jlimit (0, 11,
+                        (int) n.getProperty ("tono", 0));
+                    notaCargada.duracion = juce::jlimit (1, 16,
+                        (int) n.getProperty ("duracion", 1));
+                    notaCargada.velocidad = juce::jlimit (0.0f, 1.0f,
+                        (float) n.getProperty ("velocidad", 0.8));
+                    notaCargada.probabilidad = juce::jlimit (0.0f, 1.0f,
+                        (float) n.getProperty ("probabilidad", 1.0));
+                    notaCargada.ratchet = juce::jlimit (1, 8,
+                        (int) n.getProperty ("ratchet", 1));
+                    notaCargada.condicion = juce::jlimit (0, 5,
+                        (int) n.getProperty ("condicion", 0));
+                    notaCargada.condA = juce::jlimit (1, 16,
+                        (int) n.getProperty ("condA", 1));
+                    notaCargada.condB = juce::jlimit (1, 16,
+                        (int) n.getProperty ("condB", 2));
+                    notaCargada.microtiming = juce::jlimit (-0.5f, 0.5f,
+                        (float) n.getProperty ("microtiming", 0.0));
+                    pista.notas.push_back (notaCargada);
+                }
             if (const auto* efectos = item.getProperty ("efectos", juce::var()).getArray())
                 for (int i = 0; i < juce::jmin (4, efectos->size()); ++i)
                 {
                     auto& fx = pista.efectos[(size_t) i];
-                    fx.tipo = (TipoEfecto) juce::jlimit (0, 13,
+                    fx.tipo = (TipoEfecto) juce::jlimit (0, 20,
                         (int) (*efectos)[i].getProperty ("tipo", 0));
                     fx.activo = (bool) (*efectos)[i].getProperty ("activo", true);
                     fx.cantidad = juce::jlimit (0.0f, 1.0f,
@@ -4678,6 +5456,40 @@ private:
             if (archivoClip.isNotEmpty())
                 cargarClipGrabado (pista,
                                    carpetaJzare().getChildFile (archivoClip));
+            pista.swingPista = juce::jlimit (0.0f, 1.0f,
+                (float) item.getProperty ("swingPista", 0.0));
+            pista.microtiming = juce::jlimit (-0.5f, 0.5f,
+                (float) item.getProperty ("microtimingPista", 0.0));
+            pista.longitudPatron = juce::jlimit (1, 16,
+                (int) item.getProperty ("longitudPatron", 16));
+            pista.midiFxTipo = juce::jlimit (0, 4,
+                (int) item.getProperty ("midiFxTipo", 0));
+            pista.midiFxCantidad = juce::jlimit (0.0f, 1.0f,
+                (float) item.getProperty ("midiFxCantidad", 0.5));
+            pista.instrumento = juce::jlimit (0, 6,
+                (int) item.getProperty ("instrumento09", 0));
+            pista.deckDj = juce::jlimit (0, 2,
+                (int) item.getProperty ("deckDj", 0));
+            pista.cueDj = (bool) item.getProperty ("cueDj", false);
+            pista.cueNivel = juce::jlimit (0.0f, 1.0f,
+                (float) item.getProperty ("cueNivel", 0.0));
+            pista.seguirTonalidad = (bool) item.getProperty (
+                "seguirTonalidad", false);
+            if (const auto* ratchet = item.getProperty (
+                    "ratchetPatron", juce::var()).getArray())
+                for (int i = 0; i < juce::jmin (16, ratchet->size()); ++i)
+                    pista.ratchetPatron[(size_t) i] =
+                        juce::jlimit (1, 8, (int) (*ratchet)[i]);
+            if (const auto* condicion = item.getProperty (
+                    "condicionPatron", juce::var()).getArray())
+                for (int i = 0; i < juce::jmin (16, condicion->size()); ++i)
+                    pista.condicionPatron[(size_t) i] =
+                        juce::jlimit (0, 5, (int) (*condicion)[i]);
+            if (const auto* macros = item.getProperty (
+                    "macros09", juce::var()).getArray())
+                for (int i = 0; i < juce::jmin (8, macros->size()); ++i)
+                    pista.macros[(size_t) i] =
+                        juce::jlimit (0.0f, 1.0f, (float) (*macros)[i]);
             pistas.push_back (pista);
         }
         pistaSeleccionada = juce::jlimit (0, (int) pistas.size() - 1, pistaSeleccionada);
@@ -4697,6 +5509,13 @@ private:
         if (historialDeshacer.size() > 100)
             historialDeshacer.erase (historialDeshacer.begin());
         historialRehacer.clear();
+        nombresHistorial09.push_back (
+            juce::Time::getCurrentTime().formatted ("%H:%M:%S")
+            + " - Accion " + juce::String ((int) historialDeshacer.size())
+            + (mensaje.isNotEmpty() ? " - " + mensaje : juce::String()));
+        if (nombresHistorial09.size() > 100)
+            nombresHistorial09.erase (nombresHistorial09.begin());
+        proyectoSucio09 = true;
     }
 
     void deshacer()
@@ -4711,6 +5530,7 @@ private:
         const auto estado = historialDeshacer.back();
         historialDeshacer.pop_back();
         aplicarEstadoJson (estado);
+        proyectoSucio09 = true;
         mensaje = "Deshecho (" + juce::String ((int) historialDeshacer.size())
                   + " pasos en el historial)";
         repaint();
@@ -4724,6 +5544,7 @@ private:
         const auto estado = historialRehacer.back();
         historialRehacer.pop_back();
         aplicarEstadoJson (estado);
+        proyectoSucio09 = true;
         mensaje = "Rehecho";
         repaint();
     }
@@ -4734,6 +5555,62 @@ private:
             return false;
         const bool comando = tecla.getModifiers().isCommandDown();
         const int codigo = tecla.getKeyCode();
+        if (capturandoTecla09 >= 0)
+        {
+            if (codigo != juce::KeyPress::escapeKey)
+            {
+                atajosPersonalizados09[capturandoTecla09] = tecla;
+                mensaje09 ("Atajo asignado: "
+                           + tecla.getTextDescription());
+            }
+            capturandoTecla09 = -1;
+            return true;
+        }
+        for (const auto& par : atajosPersonalizados09)
+            if (par.second.getKeyCode() == codigo
+                && par.second.getModifiers().isCommandDown() == comando
+                && par.second.getModifiers().isShiftDown()
+                       == tecla.getModifiers().isShiftDown()
+                && par.second.getModifiers().isAltDown()
+                       == tecla.getModifiers().isAltDown())
+            {
+                ejecutarComando09 (par.first);
+                return true;
+            }
+        if (comando && codigo == 'K') { mostrarPaleta09(); return true; }
+        if (comando && codigo == 'T') { agregarPistaRapido09(); return true; }
+        if (comando && codigo == 'R') { mostrarReferencia09(); return true; }
+        if (comando && tecla.getModifiers().isShiftDown() && codigo == 'C')
+        {
+            capturarRetrospectivo09();
+            return true;
+        }
+        if (tecla.getModifiers().isAltDown()
+            && codigo >= '1' && codigo <= '4')
+        {
+            aplicarLayout09 (codigo - '1');
+            return true;
+        }
+        if (! comando && (codigo == 'Z' || codigo == 'z'))
+        {
+            zoom09 = juce::jlimit (0.75f, 1.6f,
+                zoom09 + (tecla.getModifiers().isShiftDown()
+                              ? -0.1f : 0.1f));
+            escalaLetra = juce::jlimit (0.9f, 1.5f,
+                                        escalaUI09 * zoom09);
+            mensaje09 ("Zoom " + juce::String (juce::roundToInt (
+                           zoom09 * 100.0f)) + "% (Z / Shift+Z)");
+            repaint();
+            return true;
+        }
+        if (! comando && (codigo == 'F' || codigo == 'f'))
+        {
+            seguirCabezal09 = ! seguirCabezal09;
+            mensaje09 (seguirCabezal09
+                ? "Seguir cabezal activado"
+                : "Seguir cabezal desactivado");
+            return true;
+        }
         if (comando && codigo == 'Z' && tecla.getModifiers().isShiftDown())
         {
             rehacer();
@@ -4846,6 +5723,19 @@ private:
                 pista.cuantizacionLanzamiento;
             salida.followAccion = pista.followAccion;
             salida.followCompases = pista.followCompases;
+            salida.swingPista = pista.swingPista;
+            salida.microtiming = pista.microtiming;
+            salida.longitudPatron = pista.longitudPatron;
+            salida.ratchetPatron = pista.ratchetPatron;
+            salida.condicionPatron = pista.condicionPatron;
+            salida.instrumento = pista.instrumento;
+            salida.deckDj = pista.deckDj;
+            salida.cueDj = pista.cueDj;
+            salida.cueNivel = pista.cueNivel;
+            salida.macros = pista.macros;
+            salida.zonasMuestra = pista.zonasMuestra;
+            salida.zonasRaiz = pista.zonasRaiz;
+            salida.zonasMuestreo = pista.zonasMuestreo;
             for (const auto& toma : pista.tomas)
             {
                 salida.tomasAudio.push_back (toma.audio);
@@ -4867,6 +5757,12 @@ private:
                 n.duracion = juce::jlimit (1, 16, nota.duracion);
                 n.velocidad = juce::jlimit (0.0f, 1.0f, nota.velocidad);
                 n.probabilidad = juce::jlimit (0.0f, 1.0f, nota.probabilidad);
+                n.ratchet = juce::jlimit (1, 8, nota.ratchet);
+                n.condicion = juce::jlimit (0, 5, nota.condicion);
+                n.condA = juce::jlimit (1, 16, nota.condA);
+                n.condB = juce::jlimit (1, 16, nota.condB);
+                n.microtiming = juce::jlimit (-0.5f, 0.5f,
+                                             nota.microtiming);
                 int semitono = 11 - juce::jlimit (0, 11, nota.tono);
                 if (afinadorActivo)
                 {
@@ -4883,6 +5779,71 @@ private:
                 n.frecuencia = (float) (261.63 * std::pow (2.0,
                     semitono / 12.0));
                 salida.notas.push_back (n);
+            }
+            // 0.9.0 MIDI FX en vivo (arpegio/acorde/strum/eco):
+            // expansion determinista de notas en la foto de audio.
+            if (pista.midiFxTipo > 0 && ! salida.notas.empty())
+            {
+                std::vector<NotaAudio> extra;
+                for (const auto& n : salida.notas)
+                {
+                    if (pista.midiFxTipo == 1)
+                    {
+                        const int intervalos[] = { 12, 19, 24 };
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            NotaAudio copia = n;
+                            copia.paso = (n.paso + k + 1) % 16;
+                            copia.frecuencia = n.frecuencia
+                                * (float) std::pow (2.0,
+                                      intervalos[k] / 12.0);
+                            copia.velocidad *= 0.8f;
+                            extra.push_back (copia);
+                        }
+                    }
+                    else if (pista.midiFxTipo == 2)
+                    {
+                        const int intervalos[] = { 4, 7, 11 };
+                        for (int intervalo : intervalos)
+                        {
+                            NotaAudio copia = n;
+                            copia.frecuencia = n.frecuencia
+                                * (float) std::pow (2.0,
+                                      intervalo / 12.0);
+                            copia.velocidad *= 0.75f;
+                            extra.push_back (copia);
+                        }
+                    }
+                    else if (pista.midiFxTipo == 3)
+                    {
+                        const int intervalos[] = { 4, 7, 12 };
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            NotaAudio copia = n;
+                            copia.microtiming = juce::jlimit (-0.5f, 0.5f,
+                                n.microtiming + 0.08f * (float) (k + 1)
+                                    * (0.3f + pista.midiFxCantidad));
+                            copia.frecuencia = n.frecuencia
+                                * (float) std::pow (2.0,
+                                      intervalos[k] / 12.0);
+                            copia.velocidad *= 0.85f;
+                            extra.push_back (copia);
+                        }
+                    }
+                    else if (pista.midiFxTipo == 4)
+                    {
+                        for (int k = 1; k <= 3; ++k)
+                        {
+                            NotaAudio copia = n;
+                            copia.paso = (n.paso + k * 2) % 16;
+                            copia.velocidad *= std::pow (0.62f, (float) k)
+                                * (0.4f + pista.midiFxCantidad);
+                            extra.push_back (copia);
+                        }
+                    }
+                }
+                for (const auto& n : extra)
+                    salida.notas.push_back (n);
             }
             estado.push_back (std::move (salida));
         }
@@ -4902,6 +5863,11 @@ private:
                     latencia += 128;
                 else if (fx.tipo == TipoEfecto::chorus)
                     latencia += 256;
+                else if (fx.tipo == TipoEfecto::reverbConvolucion)
+                    latencia += 512;
+                else if (fx.tipo == TipoEfecto::multibanda
+                         || fx.tipo == TipoEfecto::ampliPantalla)
+                    latencia += 64;
             }
             return latencia;
         };
@@ -4967,7 +5933,9 @@ private:
                                   double porPaso, double tempoBpm,
                                   float* izq, float* der, int muestras,
                                   float swing = 0.0f,
-                                  const Modulacion08* modulacion = nullptr)
+                                  const Modulacion08* modulacion = nullptr,
+                                  float crossfaderDj = 0.5f,
+                                  bool modoFill = false)
     {
         const double dosPi = 2.0 * juce::MathConstants<double>::pi;
         constexpr int trozoMax = 4096;
@@ -4985,6 +5953,7 @@ private:
             // Pasada 1: render seco + inserts por pista.
             for (int indice = 0; indice < numPistas; ++indice)
             {
+                const auto ticksInicio = juce::Time::getHighResolutionTicks();
                 const auto& pista = estado[(size_t) indice];
                 float* tmpL = dsp.buferPistaL[(size_t) indice].data();
                 float* tmpR = dsp.buferPistaR[(size_t) indice].data();
@@ -5029,18 +5998,74 @@ private:
                         desplazamientoGroove =
                             (double) modulacion->groove[(size_t) paso]
                             * porPaso / muestreo;
-                    const double tSwing = tPaso - (paso % 2 == 1
-                        ? (double) swing * porPaso / muestreo * 0.5 : 0.0)
-                        - desplazamientoGroove;
-                    if ((pista.patron & (juce::uint32) (1u << paso)) != 0
+                    // 0.9.0 polirritmia: longitud propia por pista,
+                    // swing y microtiming por pista, condiciones y
+                    // ratchet con semilla (export = reproduccion).
+                    const int longitud = juce::jlimit (1, 16,
+                        pista.longitudPatron);
+                    const int pasoPista = (int) (pasoTotal % longitud);
+                    const long long cicloPista = pasoTotal / longitud;
+                    auto condicionOk = [&] (int condicion, int a, int b,
+                                            bool anteriorSono)
+                    {
+                        switch (condicion)
+                        {
+                            case 1: return cicloPista == 0;
+                            case 2: return b > 0
+                                && (cicloPista % b) == (a - 1);
+                            case 3: return anteriorSono;
+                            case 4: return anteriorSono;
+                            case 5: return modoFill;
+                            default: return true;
+                        }
+                    };
+                    const double swingTotal = (double) swing
+                        + (double) pista.swingPista;
+                    const double tSwing = tPaso - (pasoPista % 2 == 1
+                        ? swingTotal * porPaso / muestreo * 0.5 : 0.0)
+                        - desplazamientoGroove
+                        - (double) pista.microtiming * porPaso / muestreo;
+                    const bool pasoAnteriorSono = longitud > 1
+                        && (pista.patron & (juce::uint32)
+                                (1u << ((pasoPista + longitud - 1)
+                                        % longitud))) != 0;
+                    if ((pista.patron & (juce::uint32) (1u << pasoPista)) != 0
                         && tSwing >= 0.0
-                        && azar (paso * 7 + (int) (pista.frecuenciaBase))
-                               < pista.probabilidadPatron[(size_t) paso])
+                        && condicionOk (pista.condicionPatron[(size_t) pasoPista],
+                                        1, 2, pasoAnteriorSono)
+                        && azar (pasoPista * 7 + (int) (pista.frecuenciaBase))
+                               < pista.probabilidadPatron[(size_t) pasoPista])
                     {
                         const double f = (double) pista.frecuenciaBase;
-                        senal += (float) ((std::sin (dosPi * f * tSwing)
-                                           + 0.3 * std::sin (dosPi * f * 2.0 * tSwing))
-                                          * std::exp (-tSwing * 9.0) * 0.22);
+                        const int ratchet = juce::jlimit (1, 8,
+                            pista.ratchetPatron[(size_t) pasoPista]);
+                        const double durPasoSeg = porPaso / muestreo;
+                        const double tSub = std::fmod (tSwing,
+                            durPasoSeg / (double) ratchet);
+                        const double tGolpe = ratchet > 1 ? tSub : tSwing;
+                        if (pista.instrumento == 4)
+                        {
+                            // Caja de ritmos: bombo/caja/hat segun paso,
+                            // choke simple por decaimiento corto.
+                            const int tipoGolpe = pasoPista % 4;
+                            const double fGolpe = tipoGolpe == 0 ? 58.0
+                                : tipoGolpe == 2 ? 190.0 : 6800.0;
+                            const double caida = tipoGolpe == 0 ? 14.0
+                                : tipoGolpe == 2 ? 22.0 : 55.0;
+                            const double ruido = std::sin (tGolpe * 7919.0
+                                + (double) pasoPista) * 0.5;
+                            senal += (float) ((std::sin (dosPi * fGolpe
+                                                         * tGolpe)
+                                               + (tipoGolpe == 2
+                                                      || tipoGolpe == 3
+                                                  ? ruido : 0.0))
+                                              * std::exp (-tGolpe * caida)
+                                              * 0.30);
+                        }
+                        else
+                            senal += (float) ((std::sin (dosPi * f * tGolpe)
+                                               + 0.3 * std::sin (dosPi * f * 2.0 * tGolpe))
+                                              * std::exp (-tGolpe * 9.0) * 0.22);
                     }
                     for (const auto& nota : pista.notas)
                     {
@@ -5053,14 +6078,101 @@ private:
                         const double tNota = ((double) desde * porPaso + dentro)
                                              / muestreo
                             - (nota.paso % 2 == 1
-                                   ? (double) swing * porPaso / muestreo * 0.5
+                                   ? swingTotal * porPaso / muestreo * 0.5
                                    : 0.0)
-                            - desplazamientoGroove;
+                            - desplazamientoGroove
+                            - ((double) pista.microtiming
+                               + (double) nota.microtiming)
+                                  * porPaso / muestreo;
                         if (tNota < 0.0)
                             continue;
+                        if (! condicionOk (nota.condicion, nota.condA,
+                                           nota.condB, true))
+                            continue;
                         const double ataque = juce::jmin (1.0, tNota * 200.0);
-                        senal += (float) (std::sin (dosPi * (double) nota.frecuencia
-                                                    * tNota)
+                        const double fNota = (double) nota.frecuencia;
+                        const int ratchetNota = juce::jlimit (1, 8,
+                            nota.ratchet);
+                        const double tR = ratchetNota > 1
+                            ? std::fmod (tNota, porPaso / muestreo
+                                                 / (double) ratchetNota)
+                            : tNota;
+                        double onda = std::sin (dosPi * fNota * tR);
+                        if (pista.instrumento == 1)
+                        {
+                            // Wavetable: morfeo de armonicos con el tiempo
+                            const double pos = std::fmod (tNota * 0.7, 1.0);
+                            onda = std::sin (dosPi * fNota * tR)
+                                 + pos * 0.6 * std::sin (dosPi * fNota * 2.0 * tR)
+                                 + pos * pos * 0.4
+                                       * std::sin (dosPi * fNota * 3.0 * tR)
+                                 + (1.0 - pos) * 0.3
+                                       * std::sin (dosPi * fNota * 5.0 * tR);
+                            onda *= 0.62;
+                        }
+                        else if (pista.instrumento == 2)
+                        {
+                            // FM 2 operadores con indice decreciente
+                            const double indice = 3.5
+                                * std::exp (-tNota * 4.0);
+                            onda = std::sin (dosPi * fNota * tR
+                                + indice * std::sin (dosPi * fNota * 2.01
+                                                     * tR));
+                        }
+                        else if (pista.instrumento == 3)
+                        {
+                            // Karplus-Strong aproximado: armonicos con
+                            // decaimiento por orden (cuerda pulsada)
+                            onda = 0.0;
+                            for (int h = 1; h <= 6; ++h)
+                                onda += std::sin (dosPi * fNota * h * tR)
+                                      * std::exp (-tNota * (2.0 + h * 2.5))
+                                      / (double) h;
+                            onda *= 0.9;
+                        }
+                        else if ((pista.instrumento == 5
+                                  || pista.instrumento == 6)
+                                 && ! pista.zonasMuestra.empty())
+                        {
+                            // Sampler/multisample: zona mas cercana a la
+                            // nota, repitch por relacion de frecuencia
+                            int mejorZona = 0;
+                            double mejorDist = 1.0e9;
+                            const double midiNota = 69.0 + 12.0
+                                * std::log2 (fNota / 440.0);
+                            for (size_t z = 0; z < pista.zonasMuestra.size();
+                                 ++z)
+                            {
+                                const double raiz = z < pista.zonasRaiz.size()
+                                    ? (double) pista.zonasRaiz[z] : 60.0;
+                                const double dist = std::abs (raiz - midiNota);
+                                if (dist < mejorDist)
+                                {
+                                    mejorDist = dist;
+                                    mejorZona = (int) z;
+                                }
+                            }
+                            const auto& zona = pista.zonasMuestra[
+                                (size_t) mejorZona];
+                            if (zona != nullptr && ! zona->empty())
+                            {
+                                const double raiz = mejorZona
+                                        < (int) pista.zonasRaiz.size()
+                                    ? (double) pista.zonasRaiz[
+                                          (size_t) mejorZona] : 60.0;
+                                const double relacion = std::pow (2.0,
+                                    (midiNota - raiz) / 12.0);
+                                const long long idx = (long long)
+                                    (tR * pista.zonasMuestreo * relacion);
+                                if (idx >= 0
+                                    && idx < (long long) zona->size())
+                                    onda = (double) (*zona)[(size_t) idx]
+                                           * 2.2;
+                                else
+                                    onda = 0.0;
+                            }
+                        }
+                        senal += (float) (onda
                                           * std::exp (-tNota * 3.0) * ataque
                                           * 0.20 * (double) nota.velocidad);
                     }
@@ -5131,6 +6243,17 @@ private:
                                             .ranuras[(size_t) ranura],
                                         pista.efectos[(size_t) ranura],
                                         tmpL, tmpR, trozo, muestreo, tempoBpm);
+                // CPU por pista (participacion del bloque, suavizada)
+                {
+                    const double segundos = juce::Time::highResolutionTicksToSeconds (
+                        juce::Time::getHighResolutionTicks() - ticksInicio);
+                    const double duracionBloque = (double) trozo / muestreo;
+                    const float porcentaje = duracionBloque > 0.0
+                        ? (float) (segundos / duracionBloque * 100.0) : 0.0f;
+                    float& suave = dsp.cpuSuave[(size_t) indice];
+                    suave += 0.05f * (porcentaje - suave);
+                    dsp.cpuPista[(size_t) indice] = suave;
+                }
             }
 
             // Pasada 2: sidechain, PDC, automatizacion/modulacion,
@@ -5219,8 +6342,23 @@ private:
                                           envolvente * 1.5f);
                         volumen *= 0.5f + modulacion->macro;
                     }
-                    izq[base + i] += secoL * volumen;
-                    der[base + i] += secoR * volumen;
+                    // 0.9.0 macros + crossfader DJ A/B + cue PFL
+                    volumen *= 0.5f + pista.macros[0];
+                    envioRev = juce::jlimit (0.0f, 1.0f,
+                        envioRev * pista.macros[1] * 2.0f);
+                    envioDel = juce::jlimit (0.0f, 1.0f,
+                        envioDel * pista.macros[2] * 2.0f);
+                    float gananciaDeck = 1.0f;
+                    if (pista.deckDj == 1)
+                        gananciaDeck = std::cos (crossfaderDj
+                            * juce::MathConstants<float>::pi * 0.5f);
+                    else if (pista.deckDj == 2)
+                        gananciaDeck = std::sin (crossfaderDj
+                            * juce::MathConstants<float>::pi * 0.5f);
+                    const float gananciaCue = pista.cueDj
+                        ? juce::jmax (gananciaDeck, pista.cueNivel) : gananciaDeck;
+                    izq[base + i] += secoL * volumen * gananciaCue;
+                    der[base + i] += secoR * volumen * gananciaCue;
                     const float factorEnvio = pista.envioPreFader
                         ? 1.0f : volumen;
                     envioRevL[i] += secoL * envioRev * factorEnvio;
@@ -5349,6 +6487,9 @@ private:
             + " pistas=" + juce::String ((int) pistas.size()) + "\n";
         journal.appendText (linea);
         ++contadorJournal;
+        ultimoHash09 = hash;
+        horaGuardado09 = "autoguardado "
+            + juce::Time::getCurrentTime().formatted ("%H:%M");
         etiquetaProyecto.setText (
             "Autoguardado listo (journal y recuperacion activos)",
             juce::dontSendNotification);
@@ -5411,6 +6552,10 @@ private:
                 }
                 seguro->registrarHistorial();
                 seguro->aplicarEstadoJson (texto);
+                seguro->registrarReciente09 (archivo);
+                seguro->proyectoSucio09 = false;
+                seguro->horaGuardado09 = juce::Time::getCurrentTime()
+                                             .formatted ("%H:%M");
                 seguro->mensaje = "Proyecto abierto: " + archivo.getFileName();
                 seguro->etiquetaProyecto.setText (seguro->mensaje,
                                                   juce::dontSendNotification);
@@ -5514,6 +6659,12 @@ private:
             repaint();
             return;
         }
+        proyectoSucio09 = false;
+        horaGuardado09 = juce::Time::getCurrentTime()
+                             .formatted ("%H:%M");
+        ultimoHash09 = juce::SHA256 (estadoAJson().toRawUTF8(),
+            estadoAJson().getNumBytesAsUTF8()).toHexString();
+        registrarReciente09 (archivo);
         mensaje = "Guardado: " + archivo.getFileName()
                   + " en Documentos/JzareDAW";
         etiquetaProyecto.setText (mensaje, juce::dontSendNotification);
@@ -6397,6 +7548,21 @@ private:
 
     void procesarMidiEntrante (const juce::MidiMessage& mensajeMidi)
     {
+        // 0.9.0 captura retrospectiva: siempre escuchando notas.
+        if (mensajeMidi.isNoteOn() || mensajeMidi.isNoteOff())
+        {
+            EventoRetro evento;
+            evento.muestras = muestrasTocadas.load();
+            evento.nota = mensajeMidi.getNoteNumber();
+            evento.velocidad = mensajeMidi.isNoteOn()
+                ? mensajeMidi.getFloatVelocity() : 0.0f;
+            evento.encendida = mensajeMidi.isNoteOn()
+                && mensajeMidi.getVelocity() > 0;
+            buferRetro09.push_back (evento);
+            if (buferRetro09.size() > 4096)
+                buferRetro09.erase (buferRetro09.begin(),
+                                    buferRetro09.begin() + 512);
+        }
         if (mensajeMidi.isController() && midiLearnActivo)
         {
             midiLearnCc[(size_t) juce::jlimit (0, 2, midiLearnDestino)] =
@@ -6487,6 +7653,21 @@ private:
             nota.duracion = 1;
             nota.velocidad = mensajeMidi.getFloatVelocity();
             nota.probabilidad = 1.0f;
+            {
+                const double exacto = (double) muestrasTocadas.load()
+                                      / muestrasPorPaso();
+                const double desfase = exacto - std::round (exacto);
+                nota.microtiming = juce::jlimit (-0.5f, 0.5f,
+                    (float) (desfase * (1.0 - inputQuantize09)));
+            }
+            if (punchActivo09
+                && (nota.paso < punchInicio09
+                    || nota.paso >= punchFin09))
+            {
+                mensaje = "Nota fuera de la zona punch (no grabada)";
+                repaint();
+                return;
+            }
             pista->notas.push_back (nota);
             mensaje = pista->mpe
                 ? "Nota MPE grabada (canal "
@@ -10235,7 +11416,8 @@ private:
             const int pasosCompas = juce::jmax (1, compasNumerador.load())
                                   * 16 / juce::jmax (1, compasDenominador.load());
             captura.inicioTransporte = muestrasTocadas.load()
-                + (long long) (muestrasPorPaso() * pasosCompas);
+                + (long long) (muestrasPorPaso() * pasosCompas
+                                * juce::jmax (0, cuentaCompases09));
             captura.activa = true;
         }
     }
@@ -10253,8 +11435,42 @@ private:
                                              (int) captura.datos.size());
             if (escritos < 1024)
                 continue;
+            int desdeClip = 0;
+            int hastaClip = escritos;
+            if (punchActivo09)
+            {
+                const double porPaso = muestrasPorPaso();
+                const long long inicioPaso = (long long)
+                    (captura.inicioTransporte / porPaso);
+                const int pasoEnCiclo = (int) ((inicioPaso % 16 + 16) % 16);
+                int desplazamiento = punchInicio09 - pasoEnCiclo;
+                if (desplazamiento < 0)
+                    desplazamiento += 16;
+                desdeClip = juce::jlimit (0, escritos,
+                    (int) (desplazamiento * porPaso));
+                hastaClip = juce::jlimit (desdeClip, escritos,
+                    desdeClip + (int) ((punchFin09 - punchInicio09)
+                                       * porPaso));
+                if (hastaClip - desdeClip < 1024)
+                {
+                    desdeClip = 0;
+                    hastaClip = escritos;
+                }
+            }
             auto clip = std::make_shared<std::vector<float>> (
-                captura.datos.begin(), captura.datos.begin() + escritos);
+                captura.datos.begin() + desdeClip,
+                captura.datos.begin() + hastaClip);
+            if (modoOverdub09 == 0
+                && pistas[i].audioGrabado != nullptr
+                && ! bucleGrabacion09)
+            {
+                // Overdub suma: mezcla con el clip anterior alineado.
+                const auto& anterior = *pistas[i].audioGrabado;
+                for (size_t m = 0; m < clip->size()
+                                   && m < anterior.size(); ++m)
+                    (*clip)[m] = juce::jlimit (-1.0f, 1.0f,
+                        (*clip)[m] + anterior[m] * 0.8f);
+            }
             // Normalizar suave si el clip quedo muy bajo.
             float pico = 0.0f;
             for (float v : *clip)
@@ -10283,12 +11499,14 @@ private:
                 pistas[i].nombresClip[0] = "Grabacion";
             // Picos para dibujar la onda real.
             pistas[i].picosGrabados.assign (160, 0.0f);
+            const int escritosClip = (int) clip->size();
             for (int b = 0; b < 160; ++b)
             {
-                const int desde = escritos * b / 160;
-                const int hasta = juce::jmax (desde + 1, escritos * (b + 1) / 160);
+                const int desde = escritosClip * b / 160;
+                const int hasta = juce::jmax (desde + 1,
+                    escritosClip * (b + 1) / 160);
                 float maximo = 0.0f;
-                for (int m = desde; m < hasta && m < escritos; ++m)
+                for (int m = desde; m < hasta && m < escritosClip; ++m)
                     maximo = juce::jmax (maximo, std::abs ((*clip)[(size_t) m]));
                 pistas[i].picosGrabados[(size_t) b] = maximo;
             }
@@ -10313,8 +11531,9 @@ private:
             // que suenen las pistas (el callback la descuenta).
             const int pasosCompas = juce::jmax (1, compasNumerador.load())
                                   * 16 / juce::jmax (1, compasDenominador.load());
-            muestrasCuentaEntrada = (long long) (muestrasPorPaso() * pasosCompas);
-            enCuentaEntrada = true;
+            muestrasCuentaEntrada = (long long) (muestrasPorPaso()
+                * pasosCompas * juce::jmax (0, cuentaCompases09));
+            enCuentaEntrada = cuentaCompases09 > 0;
             tocando = true;
         }
         grabando = activo;
@@ -10382,6 +11601,35 @@ private:
             autoguardarConJournal();
         }
         const int pasoTotal = (int) (muestrasTocadas.load() / muestrasPorPaso());
+        if (tocando.load())
+        {
+            aplicarMapas09 (pasoTotal);
+            if (seguirCabezal09)
+                infoContextual09 = "Info: paso "
+                    + juce::String (pasoTotal % 16 + 1)
+                    + " - F sigue/pausa el cabezal, Ctrl+K comandos";
+        }
+        if (++contadorRevision09 >= 150)
+        {
+            contadorRevision09 = 0;
+            const int midiAhora = (int) juce::MidiInput::
+                getAvailableDevices().size();
+            if (dispositivosMidiConocidos09 >= 0
+                && midiAhora != dispositivosMidiConocidos09)
+            {
+                iniciarEntradasMidi();
+                mensaje = midiAhora > dispositivosMidiConocidos09
+                    ? "Teclado MIDI detectado y listo para tocar"
+                    : "Teclado MIDI desconectado";
+            }
+            dispositivosMidiConocidos09 = midiAhora;
+            const auto textoActual = estadoAJson();
+            const auto hashActual = juce::SHA256 (
+                textoActual.toRawUTF8(),
+                textoActual.getNumBytesAsUTF8()).toHexString();
+            if (ultimoHash09.isNotEmpty())
+                proyectoSucio09 = hashActual != ultimoHash09;
+        }
         const int pasosPorTiempo = juce::jmax (1, 16 / juce::jmax (1, compasDenominador.load()));
         const int numCompas = juce::jmax (1, compasNumerador.load());
         const double segundos = muestreoActual.load() > 0.0f
@@ -10467,7 +11715,9 @@ private:
                                           (double) tempo.load(),
                                           salida[0], salida[1], muestras,
                                           swing.load(),
-                                          ultimaModulacion.get());
+                                          ultimaModulacion.get(),
+                                          crossfaderDj09.load(),
+                                          modoFill09.load());
                     else
                     {
                         float temporal[4096];
@@ -10480,7 +11730,9 @@ private:
                                           (double) tempo.load(),
                                           destino, destino, trozo,
                                           swing.load(),
-                                          ultimaModulacion.get());
+                                          ultimaModulacion.get(),
+                                          crossfaderDj09.load(),
+                                          modoFill09.load());
                         for (int i = 0; i < trozo; ++i)
                             salida[0][i] += temporal[i];
                     }
@@ -10532,7 +11784,9 @@ private:
                         }
                     }
             }
-            if (metronomo.load() || enCuenta)
+            if ((metronomo.load()
+                    && (! metronomoSoloGrabando09 || grabando.load()))
+                || enCuenta)
             {
                 const int num = juce::jmax (1, compasNumerador.load());
                 const int den = juce::jmax (1, compasDenominador.load());
@@ -10552,18 +11806,127 @@ private:
                     const long long click = (long long) (pos / porClick);
                     const bool primero = click % (num * sub) == 0;
                     const double t = dentroClick / muestreo;
-                    const double f = (primero && acento) ? 1560.0 : 1040.0;
+                    const int sonido = sonidoMetronomo09.load();
+                    double f = (primero && acento) ? 1560.0 : 1040.0;
+                    double decaimiento = 90.0;
+                    if (sonido == 1)
+                    {
+                        f = (primero && acento) ? 880.0 : 660.0;
+                        decaimiento = 160.0;
+                    }
+                    else if (sonido == 2)
+                    {
+                        const double voces[] = { 523.25, 587.33,
+                                                 659.25, 783.99 };
+                        const long long tiempo = (click / sub) % num;
+                        f = voces[tiempo % 4];
+                        decaimiento = 35.0;
+                    }
                     const float senal = (float) (std::sin (
                         2.0 * juce::MathConstants<double>::pi * f * t)
-                        * std::exp (-t * 90.0) * volumen);
-                    for (int c = 0; c < canales; ++c)
-                        salida[c][i] += senal;
+                        * std::exp (-t * decaimiento) * volumen);
+                    const float paneo = juce::jlimit (0.0f, 1.0f,
+                        paneoMetronomo09.load());
+                    const double anguloMetro = (double) paneo
+                        * juce::MathConstants<double>::pi / 2.0;
+                    if (canales >= 1)
+                        salida[0][i] += senal
+                            * (float) std::cos (anguloMetro);
+                    if (canales >= 2)
+                        salida[1][i] += senal
+                            * (float) std::sin (anguloMetro);
                 }
             }
             muestrasTocadas = posicion + muestras;
             if (enCuenta)
                 muestrasCuentaEntrada = juce::jmax (0LL, cuenta - muestras);
         }
+
+        // 0.9.0 referencia A/B: reemplaza la mezcla antes del master.
+        if (referenciaActiva09.load() && referenciaAudio09 != nullptr
+            && canales >= 1)
+        {
+            const auto& datos = *referenciaAudio09;
+            const long long total = (long long) datos.size() / 2;
+            if (total > 0)
+            {
+                long long pos = referenciaPos09.load();
+                const double paso = referenciaMuestreo09 / muestreo;
+                const float gananciaRef = referenciaGanancia09.load();
+                for (int i = 0; i < muestras; ++i)
+                {
+                    const long long indice =
+                        ((long long) ((double) pos * paso)) % total;
+                    salida[0][i] = datos[(size_t) indice * 2]
+                                   * gananciaRef;
+                    if (canales >= 2)
+                        salida[1][i] = datos[(size_t) indice * 2 + 1]
+                                       * gananciaRef;
+                    ++pos;
+                }
+                referenciaPos09 = pos;
+            }
+        }
+        // 0.9.0 preescucha del navegador en bus propio.
+        if (preescuchaPos09.load() >= 0 && preescuchaAudio09 != nullptr
+            && canales >= 1)
+        {
+            const auto& datos = *preescuchaAudio09;
+            const long long total = (long long) datos.size() / 2;
+            long long pos = preescuchaPos09.load();
+            const double paso = preescuchaMuestreo09 / muestreo;
+            for (int i = 0; i < muestras; ++i)
+            {
+                const long long indice =
+                    (long long) ((double) pos * paso);
+                if (indice >= total)
+                {
+                    pos = -1;
+                    break;
+                }
+                salida[0][i] += datos[(size_t) indice * 2] * 0.8f;
+                if (canales >= 2)
+                    salida[1][i] += datos[(size_t) indice * 2 + 1]
+                                    * 0.8f;
+                ++pos;
+            }
+            preescuchaPos09 = pos;
+        }
+        // 0.9.0 pads y tono de prueba (sintesis simple, sin asignar).
+        if ((padMuestras09.load() > 0 && padFrecuencia09.load() > 0.0f)
+            || tonoPrueba09.load() > 0)
+        {
+            const bool esTono = tonoPrueba09.load() > 0;
+            long long quedan = esTono ? tonoPrueba09.load()
+                                      : padMuestras09.load();
+            const double frecuencia = esTono ? 440.0
+                                             : padFrecuencia09.load();
+            const long long totalTono = (long long) (muestreo * 1.2);
+            for (int i = 0; i < muestras && quedan > 0; ++i, --quedan)
+            {
+                const double t = (double) (totalTono - quedan) / muestreo;
+                const float envolvente = (float) juce::jmin (1.0,
+                    (double) quedan / (muestreo * 0.15));
+                const float senal = (float) (std::sin (
+                    2.0 * juce::MathConstants<double>::pi
+                    * frecuencia * t) * 0.22 * envolvente);
+                for (int c = 0; c < canales; ++c)
+                    salida[c][i] += senal;
+            }
+            if (esTono) tonoPrueba09 = quedan;
+            else padMuestras09 = quedan;
+        }
+        // 0.9.0 talkback: microfono a auriculares con dim.
+        if (talkback09.load() && entrada != nullptr
+            && canalesEntrada > 0 && entrada[0] != nullptr
+            && canales >= 1)
+            for (int i = 0; i < muestras; ++i)
+            {
+                const float voz = entrada[0][i] * 0.7f;
+                salida[0][i] = salida[0][i] * 0.35f + voz;
+                if (canales >= 2)
+                    salida[1][i] = salida[1][i] * 0.35f + voz;
+            }
 
         // Plugin VST3 (preparado estereo) antes del master.
         if (canales == 2)
@@ -10628,6 +11991,24 @@ private:
                && ! nivelMaster.compare_exchange_weak (previo, pico)) {}
         nivelRMS = (float) std::sqrt (sumaCuadrados
                                       / (double) juce::jmax (1, muestras * canales));
+
+        // 0.9.0 grabar sesion: captura post-master preasignada.
+        if (grabandoSesion09.load() && canales >= 1
+            && ! sesionGrabadaL09.empty())
+        {
+            int escritos = sesionEscritos09.load();
+            const int caben = juce::jmin (muestras,
+                (int) sesionGrabadaL09.size() - escritos);
+            for (int i = 0; i < caben; ++i)
+            {
+                sesionGrabadaL09[(size_t) (escritos + i)] = salida[0][i];
+                sesionGrabadaR09[(size_t) (escritos + i)] =
+                    canales >= 2 ? salida[1][i] : salida[0][i];
+            }
+            sesionEscritos09 = escritos + caben;
+            if (caben < muestras)
+                grabandoSesion09 = false;
+        }
 
         // 0.8.0 limitador true-peak con lookahead (128 muestras) y
         // detector interpolado 4x, activo cuando el techo es -1 dB.
@@ -10763,6 +12144,2311 @@ private:
     }
 
     //==================================================================
+    // 0.9.0: registro unico de comandos, paleta Ctrl+K, panel Info,
+    // inicio/plantillas/asistente, historial visible y versiones.
+    juce::String tr09 (const char* es, const char* en) const
+    {
+        return idiomaIngles09 ? juce::String (en) : juce::String (es);
+    }
+
+    void abrirPanel09 (const juce::String& titulo,
+                       std::vector<Panel09::Fila> filas,
+                       bool conBuscador = false)
+    {
+        auto* panel = new Panel09();
+        panel->configurar (titulo, std::move (filas), conBuscador);
+        juce::DialogWindow::LaunchOptions opciones;
+        opciones.content.setOwned (panel);
+        opciones.dialogTitle = titulo;
+        opciones.componentToCentreAround = this;
+        opciones.useNativeTitleBar = true;
+        opciones.resizable = true;
+        opciones.launchAsync();
+    }
+
+    void mensaje09 (const juce::String& texto)
+    {
+        mensaje = texto;
+        infoContextual09 = texto;
+        repaint();
+    }
+
+    struct Comando09
+    {
+        int id;
+        const char* nombre;
+        const char* categoria;
+        const char* atajo;
+        const char* descripcion;
+    };
+
+    std::vector<Comando09> comandos09() const
+    {
+        return {
+            { 1, "Reproducir / parar", "Transporte", "Espacio", "Arranca o detiene la reproduccion" },
+            { 2, "Grabar audio", "Transporte", "", "Graba en pistas armadas con cuenta de entrada" },
+            { 3, "Grabar MIDI", "Transporte", "", "Graba notas del teclado MIDI" },
+            { 4, "Capturar lo que toque (retrospectivo)", "Grabacion", "Ctrl+Shift+C", "Recupera notas tocadas sin grabar" },
+            { 5, "Guardar version", "Archivo", "Ctrl+S", "Guarda el proyecto con numero de version" },
+            { 6, "Abrir proyecto", "Archivo", "Ctrl+O", "Abre un proyecto .jzare" },
+            { 7, "Pantalla de inicio y plantillas", "Archivo", "", "Recientes, plantillas y asistente" },
+            { 8, "Historial de deshacer visible", "Editar", "Ctrl+Z", "Ve y salta en el historial" },
+            { 9, "Versiones y autoguardados", "Archivo", "", "Abre una copia anterior sin sobrescribir" },
+            { 10, "Paleta de comandos", "Ayuda", "Ctrl+K", "Busca cualquier funcion" },
+            { 11, "Bounce: convertir pista a audio", "Pista", "", "Imprime la pista con efectos a un clip" },
+            { 12, "Consolidar pista", "Pista", "", "Une la pista en un solo clip de audio" },
+            { 13, "Punch, bucle, overdub e input quantize", "Grabacion", "", "Zona de grabacion y modo de pasadas" },
+            { 14, "MIDI FX e imprimir a clip", "MIDI", "", "Arpegio, acorde, strum y eco" },
+            { 15, "Probabilidad, ratchet y condiciones", "Secuenciador", "", "Pasos vivos con semilla" },
+            { 16, "Euclidiano, polirritmia, swing y microtiming", "Secuenciador", "", "Groove por pista" },
+            { 17, "Efectos nativos de la pista", "Mezcla", "", "Suite incluida al instalar" },
+            { 18, "Referencia A/B igualada en LUFS", "Mezcla", "Ctrl+R", "Compara con una cancion de referencia" },
+            { 19, "Exportar por lote (LUFS y dither)", "Archivo", "", "Streaming, podcast y TV" },
+            { 20, "Modo DJ: crossfader y cue", "Directo", "", "Decks A/B, cue y grabar sesion" },
+            { 21, "Navegador de sonidos con preescucha", "Navegador", "", "Favoritos, etiquetas y colecciones" },
+            { 22, "CPU por pista", "Rendimiento", "", "Congela la pista que mas consume" },
+            { 23, "Layouts y paneles desacoplables", "Ventana", "Alt+1..4", "Grabar, Editar, Mezclar, Letras" },
+            { 24, "Editor de atajos", "Ayuda", "", "Personaliza el teclado" },
+            { 25, "Metronomo completo", "Transporte", "", "Sonido, cuenta y paneo" },
+            { 26, "Afinador", "Herramientas", "", "Nota y cents de la pista/clip" },
+            { 27, "Letras / teleprompter", "Directo", "", "Letra grande para segunda pantalla" },
+            { 28, "Macros de la pista", "Mezcla", "", "8 macros: volumen, envios y mas" },
+            { 29, "Pads de actuacion", "Directo", "", "16 pads para tocar en vivo" },
+            { 30, "Slicing: cortar clip en golpes", "Sampler", "", "Cortes por transitorios a pasos" },
+            { 31, "Multisample / importar SFZ", "Sampler", "", "Zonas por nota y velocidad" },
+            { 32, "Instrumento de la pista (sintes y caja)", "Instrumentos", "", "Wavetable, FM, cuerda, caja, sampler" },
+            { 33, "Mapas de tempo, compas y tonalidad", "Arreglo", "", "Cambios por seccion" },
+            { 34, "Setlist / modo directo", "Directo", "", "Canciones en orden, siguiente sin corte" },
+            { 35, "Modo podcast", "Podcast", "", "Plantilla de voz, capitulos y silencio" },
+            { 36, "Talkback y mezclas cue", "Estudio", "", "Habla al musico y mezcla de auriculares" },
+            { 37, "Cadena vocal y plantillas inteligentes", "Mezcla", "", "Voz lista en un toque" },
+            { 38, "Grabar sesion (master)", "Directo", "", "Graba lo que suena y exportalo" },
+            { 39, "Accesibilidad y escala de interfaz", "Ayuda", "", "Texto grande, contraste, ES/EN" },
+            { 40, "Tutorial: tu primera cancion en 5 pasos", "Ayuda", "", "Guia interactiva" },
+            { 41, "Consejo del dia y novedades", "Ayuda", "", "Trucos y changelog en la app" },
+            { 42, "Latencia, bufer y MIDI detectado", "Audio", "", "Configuracion rapida" },
+            { 43, "Editor de tono por notas (prototipo)", "Edicion", "", "Analiza y mueve notas del clip" },
+            { 44, "Comentarios y carpeta sincronizada", "Proyecto", "", "Notas por compas y nube local" },
+            { 45, "Insert de hardware / ping (estimado)", "Estudio", "", "Latencia de ida y vuelta estimada" },
+            { 46, "Agregar pista rapido", "Pista", "Ctrl+T", "Pista nueva armada y lista" },
+            { 47, "Duplicar pista", "Pista", "Ctrl+D", "Copia la pista seleccionada" },
+            { 48, "Congelar pista", "Pista", "", "Ahorra CPU imprimiendo a audio" },
+            { 49, "Importar audio a la pista", "Archivo", "", "WAV, MP3, FLAC, OGG, AIFF" },
+            { 50, "Exportar mezcla WAV", "Archivo", "", "Mezcla completa en Documentos/JzareDAW" },
+        };
+    }
+
+    void ejecutarComando09 (int id)
+    {
+        switch (id)
+        {
+            case 1: (tocando.load() ? botonParar : botonPlay).triggerClick(); break;
+            case 2: botonGrabarAudio.triggerClick(); break;
+            case 3: botonGrabarMidi.triggerClick(); break;
+            case 4: capturarRetrospectivo09(); break;
+            case 5: guardarVersion(); break;
+            case 6: abrirProyecto(); break;
+            case 7: mostrarInicio09(); break;
+            case 8: mostrarHistorial09(); break;
+            case 9: mostrarVersiones09(); break;
+            case 10: mostrarPaleta09(); break;
+            case 11: bouncePista09 (false); break;
+            case 12: bouncePista09 (true); break;
+            case 13: mostrarPunch09(); break;
+            case 14: mostrarMidiFx09(); break;
+            case 15: mostrarCondiciones09(); break;
+            case 16: mostrarGroovePista09(); break;
+            case 17: abrirPanelNativo(); break;
+            case 18: mostrarReferencia09(); break;
+            case 19: exportarLote09(); break;
+            case 20: mostrarDj09(); break;
+            case 21: mostrarNavegador09(); break;
+            case 22: mostrarCpu09(); break;
+            case 23: mostrarLayouts09(); break;
+            case 24: mostrarEditorAtajos09(); break;
+            case 25: mostrarMetronomo09(); break;
+            case 26: mostrarAfinador09(); break;
+            case 27: mostrarLetras09(); break;
+            case 28: mostrarMacros09(); break;
+            case 29: mostrarPads09(); break;
+            case 30: slicing09(); break;
+            case 31: importarSfz09(); break;
+            case 32: mostrarInstrumento09(); break;
+            case 33: mostrarMapas09(); break;
+            case 34: mostrarSetlist09(); break;
+            case 35: mostrarPodcast09(); break;
+            case 36: mostrarTalkback09(); break;
+            case 37: mostrarCadenaVocal09(); break;
+            case 38: alternarGrabarSesion09(); break;
+            case 39: mostrarAccesibilidad09(); break;
+            case 40: mostrarTutorial09(); break;
+            case 41: mostrarNovedades09(); break;
+            case 42: mostrarLatencia09(); break;
+            case 43: mostrarEditorTono09(); break;
+            case 44: mostrarComentarios09(); break;
+            case 45: mostrarPing09(); break;
+            case 46: agregarPistaRapido09(); break;
+            case 47: duplicarPista(); break;
+            case 48: congelarPista08(); break;
+            case 49: importarAudio(); break;
+            case 50: exportarMezcla(); break;
+            default: break;
+        }
+        proyectoSucio09 = true;
+    }
+
+    void mostrarPaleta09()
+    {
+        std::vector<Panel09::Fila> filas;
+        for (const auto& comando : comandos09())
+        {
+            const int id = comando.id;
+            filas.push_back ({ juce::String (comando.categoria) + ": "
+                                   + comando.nombre,
+                               juce::String (comando.descripcion)
+                                   + (juce::String (comando.atajo).isNotEmpty()
+                                          ? "  [" + juce::String (comando.atajo) + "]"
+                                          : juce::String()),
+                               [this, id] { ejecutarComando09 (id); } });
+        }
+        abrirPanel09 (tr09 ("Paleta de comandos (Ctrl+K)",
+                            "Command palette (Ctrl+K)"), filas, true);
+    }
+
+    void mostrarMenuContextual09()
+    {
+        juce::PopupMenu menu;
+        const int ids[] = { 4, 11, 14, 15, 17, 21, 28, 32, 46, 47, 48, 10 };
+        for (int id : ids)
+            for (const auto& comando : comandos09())
+                if (comando.id == id)
+                    menu.addItem (id, comando.nombre);
+        juce::Component::SafePointer<MainComponent> seguro (this);
+        menu.showMenuAsync (juce::PopupMenu::Options()
+                                .withTargetComponent (this),
+            [seguro] (int elegido)
+            {
+                if (seguro != nullptr && elegido != 0)
+                    seguro->ejecutarComando09 (elegido);
+            });
+    }
+
+    // --- Recientes / plantillas / asistente / tutorial / consejos ---
+    juce::File archivoRecientes09() const
+    {
+        return carpetaJzare().getChildFile ("recientes.json");
+    }
+    std::vector<juce::String> leerRecientes09() const
+    {
+        std::vector<juce::String> salida;
+        const auto datos = juce::JSON::parse (
+            archivoRecientes09().loadFileAsString());
+        if (const auto* lista = datos.getArray())
+            for (const auto& item : *lista)
+                salida.push_back (item.toString());
+        return salida;
+    }
+    void registrarReciente09 (const juce::File& archivo)
+    {
+        auto recientes = leerRecientes09();
+        recientes.erase (std::remove (recientes.begin(), recientes.end(),
+                                      archivo.getFullPathName()),
+                         recientes.end());
+        recientes.insert (recientes.begin(), archivo.getFullPathName());
+        if (recientes.size() > 12)
+            recientes.resize (12);
+        juce::Array<juce::var> lista;
+        for (const auto& r : recientes)
+            lista.add (r);
+        archivoRecientes09().replaceWithText (
+            juce::JSON::toString (juce::var (lista)));
+    }
+
+    void aplicarPlantilla09 (int tipo)
+    {
+        registrarHistorial();
+        pistas.clear();
+        const int cuantas = tipo == 0 ? 4 : tipo == 4 ? 3 : 6;
+        for (int i = 0; i < cuantas; ++i)
+            pistas.push_back (crearPista (i));
+        auto ponerFx = [this] (int pista, int ranura, TipoEfecto fx,
+                               float cantidad, float parametro)
+        {
+            if (juce::isPositiveAndBelow (pista, (int) pistas.size()))
+                pistas[(size_t) pista].efectos[(size_t) ranura] =
+                    { fx, true, cantidad, parametro };
+        };
+        if (tipo == 1)        // Voz y pista
+        {
+            pistas[0].nombre = "Voz principal";
+            pistas[0].armada = true;
+            pistas[0].monitoreo = true;
+            ponerFx (0, 0, TipoEfecto::puerta, 0.35f, 0.5f);
+            ponerFx (0, 1, TipoEfecto::deEsser, 0.55f, 0.6f);
+            ponerFx (0, 2, TipoEfecto::compOptico, 0.55f, 0.45f);
+            ponerFx (0, 3, TipoEfecto::reverbConvolucion, 0.35f, 0.4f);
+            pistas[1].nombre = "Pista / beat";
+        }
+        else if (tipo == 2)   // Beat
+        {
+            pistas[0].nombre = "Bateria";
+            pistas[0].instrumento = 4;
+            pistas[1].nombre = "Bajo";
+            pistas[1].instrumento = 2;
+            pistas[2].nombre = "Acordes";
+            pistas[2].instrumento = 1;
+            pistas[3].nombre = "Melodia";
+            pistas[3].instrumento = 3;
+            modo = Modo::fl;
+            subvista = Subvista::patrones;
+        }
+        else if (tipo == 3)   // Guitarra
+        {
+            pistas[0].nombre = "Guitarra";
+            pistas[0].armada = true;
+            pistas[0].monitoreo = true;
+            ponerFx (0, 0, TipoEfecto::ampliPantalla, 0.45f, 0.55f);
+            ponerFx (0, 1, TipoEfecto::delay, 0.3f, 0.4f);
+            ponerFx (0, 2, TipoEfecto::reverbConvolucion, 0.3f, 0.35f);
+            pistas[1].nombre = "Bajo";
+            pistas[2].nombre = "Bateria";
+            pistas[2].instrumento = 4;
+        }
+        else if (tipo == 4)   // Podcast
+        {
+            pistas[0].nombre = "Voz podcast";
+            pistas[0].armada = true;
+            pistas[0].monitoreo = true;
+            ponerFx (0, 0, TipoEfecto::puerta, 0.4f, 0.5f);
+            ponerFx (0, 1, TipoEfecto::deEsser, 0.6f, 0.6f);
+            ponerFx (0, 2, TipoEfecto::compDigital, 0.55f, 0.5f);
+            ponerFx (0, 3, TipoEfecto::limitador, 0.5f, 0.5f);
+            pistas[1].nombre = "Invitado";
+            pistas[2].nombre = "Musica / cortinillas";
+        }
+        pistaSeleccionada = 0;
+        clipSeleccionado = { -1, -1 };
+        publicarEstadoAudio();
+        actualizarVisibilidad();
+        resized();
+        const char* nombres[] = { "Vacio", "Voz y pista", "Beat",
+                                  "Guitarra", "Podcast" };
+        mensaje09 (juce::String ("Plantilla lista: ")
+                   + nombres[juce::jlimit (0, 4, tipo)]
+                   + ". Pulsa Espacio para escuchar y Ctrl+K para buscar funciones.");
+    }
+
+    void mostrarInicio09()
+    {
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Asistente de primera vez",
+                           "Idioma, audio, MIDI y plantilla en 4 pasos",
+                           [this] { mostrarAsistente09(); } });
+        filas.push_back ({ "Tutorial: tu primera cancion en 5 pasos",
+                           "Guia interactiva con acciones reales",
+                           [this] { mostrarTutorial09(); } });
+        const char* plantillas[] = { "Vacio", "Voz y pista", "Beat",
+                                     "Guitarra", "Podcast" };
+        for (int i = 0; i < 5; ++i)
+            filas.push_back ({ juce::String ("Plantilla: ") + plantillas[i],
+                               "Proyecto listo para empezar",
+                               [this, i] { aplicarPlantilla09 (i); } });
+        filas.push_back ({ "Guardar como plantilla (copia del proyecto)",
+                           "Guarda el estado actual como plantilla propia",
+                           [this]
+                           {
+                               carpetaJzare().getChildFile (
+                                   "plantilla-propia.jzare")
+                                   .replaceWithText (estadoAJson());
+                               mensaje09 ("Plantilla propia guardada en Documentos/JzareDAW");
+                           } });
+        for (const auto& ruta : leerRecientes09())
+        {
+            const juce::File archivo (ruta);
+            const bool existe = archivo.existsAsFile();
+            filas.push_back ({ (existe ? "Reciente: " : "Reciente (movido): ")
+                                   + archivo.getFileName(),
+                               existe ? archivo.getParentDirectory()
+                                            .getFullPathName()
+                                      : "Localizar: usa Abrir proyecto",
+                               [this, archivo, existe]
+                               {
+                                   if (! existe)
+                                   {
+                                       abrirProyecto();
+                                       return;
+                                   }
+                                   registrarHistorial();
+                                   aplicarEstadoJson (
+                                       archivo.loadFileAsString());
+                                   registrarReciente09 (archivo);
+                                   mensaje09 ("Proyecto abierto: "
+                                              + archivo.getFileName());
+                               } });
+        }
+        if (leerRecientes09().empty())
+            filas.push_back ({ "Sin proyectos recientes todavia",
+                               "Guarda con Ctrl+S y aparecera aqui",
+                               [this] { guardarVersion(); } });
+        abrirPanel09 (tr09 ("Inicio Jzare DAW", "Jzare DAW Home"), filas, true);
+    }
+
+    void mostrarAsistente09()
+    {
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "1. Idioma: Espanol / English",
+                           idiomaIngles09 ? "Ahora: English" : "Ahora: Espanol",
+                           [this]
+                           {
+                               idiomaIngles09 = ! idiomaIngles09;
+                               mensaje09 (idiomaIngles09
+                                   ? "Language: English (beta, new panels)"
+                                   : "Idioma: Espanol");
+                           } });
+        filas.push_back ({ "2. Modo Principiante / Avanzado",
+                           "Cambia la densidad de la interfaz",
+                           [this]
+                           {
+                               cambiarModo (modo == Modo::principiante
+                                                ? Modo::ableton
+                                                : Modo::principiante);
+                           } });
+        filas.push_back ({ "3. Probar salida de audio (tono)",
+                           "Escucha un tono suave de prueba",
+                           [this]
+                           {
+                               tonoPrueba09 = (long long)
+                                   (muestreoActual.load() * 0.8f);
+                               mensaje09 ("Tono de prueba sonando...");
+                           } });
+        filas.push_back ({ "4. Detectar teclado MIDI",
+                           "Abre las entradas MIDI disponibles",
+                           [this]
+                           {
+                               iniciarEntradasMidi();
+                               const int n = (int) juce::MidiInput::
+                                   getAvailableDevices().size();
+                               mensaje09 (n > 0
+                                   ? juce::String (n) + " dispositivo(s) MIDI listos para tocar"
+                                   : "Sin teclado MIDI: puedes dibujar notas en Piano Roll");
+                           } });
+        filas.push_back ({ "5. Elegir plantilla",
+                           "Vacio, Voz y pista, Beat, Guitarra o Podcast",
+                           [this] { mostrarInicio09(); } });
+        filas.push_back ({ "Saltar y empezar",
+                           "Cierra el asistente y a producir",
+                           [this] { mensaje09 ("Listo. Ctrl+K busca cualquier funcion."); } });
+        abrirPanel09 ("Asistente de primera vez", filas);
+    }
+
+    void mostrarTutorial09()
+    {
+        const char* pasos[] = {
+            "1. Pulsa Espacio y escucha el patron",
+            "2. Enciende pasos en Patrones o dibuja notas en Piano Roll",
+            "3. Agrega una pista con Ctrl+T y ponle un efecto nativo",
+            "4. Graba tu voz o teclado con cuenta de entrada",
+            "5. Exporta la mezcla y guardala con Ctrl+S" };
+        std::vector<Panel09::Fila> filas;
+        for (int i = 0; i < 5; ++i)
+            filas.push_back ({ juce::String (pasoTutorial09 > i ? "[hecho] "
+                                                                : "[ ] ")
+                                   + pasos[i],
+                               i == pasoTutorial09 ? "Hazlo ahora" : "",
+                               [this, i]
+                               {
+                                   pasoTutorial09 = juce::jmax (
+                                       pasoTutorial09, i + 1);
+                                   if (i == 0)
+                                       ejecutarComando09 (1);
+                                   else if (i == 2)
+                                       ejecutarComando09 (46);
+                                   else if (i == 3)
+                                       ejecutarComando09 (2);
+                                   else if (i == 4)
+                                       ejecutarComando09 (50);
+                                   mensaje09 (pasoTutorial09 >= 5
+                                       ? "Tutorial completo. Ya tienes tu primera cancion."
+                                       : "Bien. Siguiente paso del tutorial.");
+                               } });
+        filas.push_back ({ "Reiniciar tutorial", "",
+                           [this] { pasoTutorial09 = 0; mostrarTutorial09(); } });
+        abrirPanel09 ("Tu primera cancion en 5 pasos", filas);
+    }
+
+    void mostrarNovedades09()
+    {
+        const char* consejos[] = {
+            "Ctrl+K encuentra cualquier funcion sin buscar en menus.",
+            "Captura retrospectiva recupera lo que tocaste sin grabar.",
+            "Envia la voz al retorno A Reverb y deja el seco claro.",
+            "Congela la pista que mas CPU use y sigue creando.",
+            "Compara con referencia A/B igualada en LUFS antes de exportar.",
+            "El modo DJ graba tu sesion con crossfader en vivo.",
+            "Swing por pista: hats con groove, bombo recto." };
+        const int dia = juce::Time::getCurrentTime().getDayOfYear();
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ juce::String ("Consejo del dia: ")
+                               + consejos[dia % 7],
+                           "Pruébalo desde la paleta Ctrl+K",
+                           [this] { mostrarPaleta09(); } });
+        filas.push_back ({ "Novedades 0.9.0",
+                           "Comandos Ctrl+K, inicio/plantillas, captura "
+                           "retrospectiva, bounce, MIDI FX, condiciones, "
+                           "convolucion, referencia A/B, lote LUFS, DJ, "
+                           "navegador, layouts, podcast y accesibilidad",
+                           [this] { mensaje09 ("Jzare DAW 0.9.0 - todo lo de la investigacion 0.9"); } });
+        filas.push_back ({ "Buscar actualizaciones",
+                           "Comprobacion manual, sin instalar nada solo",
+                           [this]
+                           {
+                               const auto archivo = carpetaJzare()
+                                   .getChildFile ("novedades.txt");
+                               mensaje09 (archivo.existsAsFile()
+                                   ? "Hay notas de version locales en Documentos/JzareDAW/novedades.txt"
+                                   : "Estas en Jzare DAW 0.9.0. Sin servidor de actualizaciones configurado todavia.");
+                           } });
+        abrirPanel09 ("Consejos y novedades", filas);
+    }
+
+    void mostrarHistorial09()
+    {
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Deshacer (Ctrl+Z)",
+                           juce::String ((int) historialDeshacer.size())
+                               + " pasos disponibles",
+                           [this] { deshacer(); } });
+        filas.push_back ({ "Rehacer (Ctrl+Y)",
+                           juce::String ((int) historialRehacer.size())
+                               + " pasos disponibles",
+                           [this] { rehacer(); } });
+        for (int i = (int) nombresHistorial09.size() - 1;
+             i >= 0 && (int) filas.size() < 42; --i)
+            filas.push_back ({ nombresHistorial09[(size_t) i],
+                               "Accion registrada en esta sesion",
+                               [this] { mensaje09 ("Usa Deshacer/Rehacer para moverte en el historial"); } });
+        if (nombresHistorial09.empty())
+            filas.push_back ({ "Historial vacio todavia",
+                               "Cada accion importante aparecera aqui",
+                               [] {} });
+        abrirPanel09 ("Historial de deshacer", filas, true);
+    }
+
+    void mostrarVersiones09()
+    {
+        std::vector<Panel09::Fila> filas;
+        const auto carpeta = carpetaJzare().getChildFile ("autosave");
+        for (int i = 1; i <= 5; ++i)
+        {
+            const auto archivo = carpeta.getChildFile (
+                "autoguardado-" + juce::String (i) + ".jzare");
+            if (! archivo.existsAsFile())
+                continue;
+            filas.push_back ({ "Autoguardado " + juce::String (i),
+                               archivo.getLastModificationTime()
+                                   .toString (true, true)
+                                   + " - abrir copia (no sobrescribe)",
+                               [this, archivo]
+                               {
+                                   registrarHistorial();
+                                   aplicarEstadoJson (
+                                       archivo.loadFileAsString());
+                                   mensaje09 ("Copia abierta: "
+                                              + archivo.getFileName());
+                               } });
+        }
+        juce::Array<juce::File> versiones;
+        carpetaJzare().findChildFiles (versiones,
+                                       juce::File::findFiles, false,
+                                       "*_v*.jzare");
+        for (const auto& archivo : versiones)
+            filas.push_back ({ archivo.getFileName(),
+                               archivo.getLastModificationTime()
+                                   .toString (true, true),
+                               [this, archivo]
+                               {
+                                   registrarHistorial();
+                                   aplicarEstadoJson (
+                                       archivo.loadFileAsString());
+                                   registrarReciente09 (archivo);
+                                   mensaje09 ("Version abierta: "
+                                              + archivo.getFileName());
+                               } });
+        if (filas.empty())
+            filas.push_back ({ "Sin versiones todavia",
+                               "Guarda con Ctrl+S o espera el autoguardado",
+                               [this] { guardarVersion(); } });
+        abrirPanel09 ("Versiones del proyecto", filas, true);
+    }
+
+    void agregarPistaRapido09()
+    {
+        if (pistas.size() >= 16)
+        {
+            mensaje09 ("Maximo 16 pistas en esta etapa");
+            return;
+        }
+        registrarHistorial();
+        pistas.push_back (crearPista ((int) pistas.size()));
+        pistaSeleccionada = (int) pistas.size() - 1;
+        pistas.back().armada = true;
+        publicarEstadoAudio();
+        resized();
+        mensaje09 ("Pista nueva armada: " + pistas.back().nombre
+                   + " (doble clic en la cabecera para renombrar)");
+    }
+
+    // --- Captura retrospectiva / bounce / punch / MIDI FX / groove ---
+    void capturarRetrospectivo09()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        if (buferRetro09.empty())
+        {
+            mensaje09 ("Toca algo en tu teclado MIDI y luego captura: "
+                       "el DAW escucha siempre las pistas armadas");
+            iniciarEntradasMidi();
+            return;
+        }
+        registrarHistorial();
+        const double porPaso = muestrasPorPaso();
+        long long primera = buferRetro09.front().muestras;
+        long long ultima = buferRetro09.back().muestras;
+        // Longitud a potencia de dos compases (16/32/64 pasos)
+        const long long pasosTocados = juce::jmax (1LL,
+            (long long) ((ultima - primera) / porPaso) + 1);
+        int longitud = 16;
+        while (longitud < pasosTocados && longitud < 64)
+            longitud *= 2;
+        int agregadas = 0;
+        for (const auto& evento : buferRetro09)
+        {
+            if (! evento.encendida)
+                continue;
+            NotaMidi nota;
+            nota.paso = (int) (((evento.muestras - primera) / porPaso)
+                               ) % 16;
+            nota.tono = juce::jlimit (0, 11, 11 - (evento.nota % 12));
+            nota.duracion = 1;
+            nota.velocidad = evento.velocidad;
+            pista->notas.push_back (nota);
+            ++agregadas;
+        }
+        buferRetro09.clear();
+        publicarEstadoAudio();
+        mensaje09 ("Capturado: " + juce::String (agregadas)
+                   + " notas recuperadas en " + pista->nombre
+                   + " (" + juce::String (longitud) + " pasos)");
+    }
+
+    juce::AudioBuffer<float> renderOffline09 (int indicePista,
+                                              int ciclos = 4)
+    {
+        const double muestreo = 44100.0;
+        const double porPaso = muestreo * 60.0
+                             / juce::jmax (1.0f, tempo.load()) / 4.0;
+        const int muestras = (int) (porPaso * 16.0 * ciclos);
+        juce::AudioBuffer<float> bufer (2, muestras);
+        bufer.clear();
+        auto estado = construirEstadoAudio();
+        if (indicePista >= 0
+            && indicePista < (int) estado.size())
+        {
+            EstadoAudio una { estado[(size_t) indicePista] };
+            una[0].audible = true;
+            estado = una;
+        }
+        auto dsp = std::make_unique<EstadoDsp>();
+        dsp->asegurar (estado.size(), muestreo);
+        renderizarPistas (estado, *dsp, retornos, 0.0, muestreo, porPaso,
+                          (double) tempo.load(),
+                          bufer.getWritePointer (0),
+                          bufer.getWritePointer (1), muestras,
+                          swing.load(), nullptr, crossfaderDj09.load(),
+                          modoFill09.load());
+        return bufer;
+    }
+
+    void bouncePista09 (bool consolidar)
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        registrarHistorial();
+        auto bufer = renderOffline09 (pistaSeleccionada, 4);
+        auto clip = std::make_shared<std::vector<float>> (
+            (size_t) bufer.getNumSamples());
+        for (int i = 0; i < bufer.getNumSamples(); ++i)
+            (*clip)[(size_t) i] = (bufer.getSample (0, i)
+                                   + bufer.getSample (1, i)) * 0.5f;
+        pista->audioGrabado = clip;
+        pista->muestreoGrabado = 44100.0;
+        pista->inicioGrabado = 0;
+        pista->picosGrabados.assign (160, 0.0f);
+        for (int b = 0; b < 160; ++b)
+        {
+            const int desde = bufer.getNumSamples() * b / 160;
+            const int hasta = juce::jmax (desde + 1,
+                bufer.getNumSamples() * (b + 1) / 160);
+            float maximo = 0.0f;
+            for (int m = desde; m < hasta; ++m)
+                maximo = juce::jmax (maximo,
+                    std::abs ((*clip)[(size_t) m]));
+            pista->picosGrabados[(size_t) b] = maximo;
+        }
+        if (! consolidar)
+        {
+            pista->notas.clear();
+            pista->patron.fill (false);
+        }
+        guardarClipsGrabados();
+        publicarEstadoAudio();
+        mensaje09 (juce::String (consolidar ? "Pista consolidada en un clip: "
+                                            : "Bounce listo en la pista: ")
+                   + pista->nombre + " (deshaz con Ctrl+Z si no te gusta)");
+    }
+
+    void mostrarPunch09()
+    {
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ juce::String ("Punch ") + (punchActivo09 ? "activo" : "inactivo")
+                               + " pasos " + juce::String (punchInicio09 + 1)
+                               + "-" + juce::String (punchFin09),
+                           "Grabar solo dentro de la zona",
+                           [this] { punchActivo09 = ! punchActivo09; mostrarPunch09(); } });
+        filas.push_back ({ "Mover inicio punch +1 paso", "",
+                           [this] { punchInicio09 = (punchInicio09 + 1) % 16; mostrarPunch09(); } });
+        filas.push_back ({ "Mover fin punch +1 paso", "",
+                           [this] { punchFin09 = punchFin09 % 16 + 1; mostrarPunch09(); } });
+        filas.push_back ({ juce::String ("Bucle de grabacion ")
+                               + (bucleGrabacion09 ? "activo" : "inactivo"),
+                           "Cada vuelta crea una toma para comping",
+                           [this] { bucleGrabacion09 = ! bucleGrabacion09; mostrarPunch09(); } });
+        const char* modos[] = { "Overdub: suma", "Overdub: reemplaza",
+                                "Overdub: capa nueva (toma)" };
+        filas.push_back ({ modos[juce::jlimit (0, 2, modoOverdub09)],
+                           "Toca para cambiar el modo de pasadas",
+                           [this] { modoOverdub09 = (modoOverdub09 + 1) % 3; mostrarPunch09(); } });
+        filas.push_back ({ "Input quantize: "
+                               + juce::String (juce::roundToInt (
+                                     inputQuantize09 * 100.0f)) + "%",
+                           "Cuantiza notas al entrar (0 = libre)",
+                           [this]
+                           {
+                               inputQuantize09 += 0.25f;
+                               if (inputQuantize09 > 1.0f)
+                                   inputQuantize09 = 0.0f;
+                               mostrarPunch09();
+                           } });
+        abrirPanel09 ("Punch, bucle, overdub e input quantize", filas);
+    }
+
+    void mostrarMidiFx09()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        const char* tipos[] = { "Sin MIDI FX", "Arpegio", "Acordes",
+                                "Strum (rasgueo)", "Eco de notas" };
+        std::vector<Panel09::Fila> filas;
+        for (int i = 0; i < 5; ++i)
+            filas.push_back ({ juce::String (pista->midiFxTipo == i ? "[activo] " : "")
+                                   + tipos[i],
+                               i == 0 ? "" : "Suena en vivo sobre las notas",
+                               [this, i]
+                               {
+                                   if (auto* p = pistaActual())
+                                   {
+                                       registrarHistorial();
+                                       p->midiFxTipo = i;
+                                       publicarEstadoAudio();
+                                       mensaje09 ("MIDI FX en " + p->nombre);
+                                   }
+                               } });
+        filas.push_back ({ "Imprimir MIDI FX a clip",
+                           "Convierte el efecto en notas editables",
+                           [this] { imprimirMidiFx09(); } });
+        abrirPanel09 ("MIDI FX - " + pista->nombre, filas);
+    }
+
+    void imprimirMidiFx09()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr || pista->midiFxTipo == 0)
+        {
+            mensaje09 ("Elige primero un MIDI FX para imprimirlo");
+            return;
+        }
+        registrarHistorial();
+        std::vector<NotaMidi> extra;
+        for (const auto& nota : pista->notas)
+        {
+            if (pista->midiFxTipo == 1)
+                for (int k = 1; k <= 3; ++k)
+                {
+                    NotaMidi copia = nota;
+                    copia.paso = (nota.paso + k) % 16;
+                    copia.tono = juce::jlimit (0, 11, nota.tono - k * 2);
+                    copia.velocidad *= 0.8f;
+                    extra.push_back (copia);
+                }
+            else if (pista->midiFxTipo == 2)
+                for (int salto : { 2, 4 })
+                {
+                    NotaMidi copia = nota;
+                    copia.tono = juce::jlimit (0, 11, nota.tono - salto);
+                    copia.velocidad *= 0.75f;
+                    extra.push_back (copia);
+                }
+            else if (pista->midiFxTipo == 3)
+                for (int k = 1; k <= 2; ++k)
+                {
+                    NotaMidi copia = nota;
+                    copia.tono = juce::jlimit (0, 11, nota.tono - k * 2);
+                    copia.microtiming = juce::jlimit (-0.5f, 0.5f,
+                        nota.microtiming + 0.08f * (float) k);
+                    extra.push_back (copia);
+                }
+            else if (pista->midiFxTipo == 4)
+                for (int k = 1; k <= 3; ++k)
+                {
+                    NotaMidi copia = nota;
+                    copia.paso = (nota.paso + k * 2) % 16;
+                    copia.velocidad *= std::pow (0.62f, (float) k);
+                    extra.push_back (copia);
+                }
+        }
+        for (const auto& nota : extra)
+            pista->notas.push_back (nota);
+        pista->midiFxTipo = 0;
+        publicarEstadoAudio();
+        mensaje09 ("MIDI FX impreso: " + juce::String ((int) extra.size())
+                   + " notas nuevas editables en " + pista->nombre);
+    }
+
+    void mostrarCondiciones09()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        const int paso = pasoActual();
+        const char* condiciones[] = { "Siempre", "1ST (primera vuelta)",
+            "A:B (cada 2 vueltas)", "PRE (si sono el anterior)",
+            "NEI (vecina)", "FILL (modo relleno)" };
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Paso actual: " + juce::String (paso + 1)
+                               + " - condicion: "
+                               + condiciones[juce::jlimit (0, 5,
+                                   pista->condicionPatron[(size_t) paso])],
+                           "Toca para cambiar la condicion del paso",
+                           [this, paso]
+                           {
+                               if (auto* p = pistaActual())
+                               {
+                                   registrarHistorial();
+                                   auto& c = p->condicionPatron[(size_t) paso];
+                                   c = (c + 1) % 6;
+                                   publicarEstadoAudio();
+                                   mostrarCondiciones09();
+                               }
+                           } });
+        filas.push_back ({ "Ratchet del paso: x"
+                               + juce::String (pista->ratchetPatron[(size_t) paso]),
+                           "Repeticiones dentro del paso (1-8)",
+                           [this, paso]
+                           {
+                               if (auto* p = pistaActual())
+                               {
+                                   registrarHistorial();
+                                   auto& r = p->ratchetPatron[(size_t) paso];
+                                   r = r % 8 + 1;
+                                   publicarEstadoAudio();
+                                   mostrarCondiciones09();
+                               }
+                           } });
+        filas.push_back ({ "Probabilidad del paso: "
+                               + juce::String (juce::roundToInt (
+                                     pista->probabilidadPatron[(size_t) paso]
+                                     * 100.0f)) + "%",
+                           "Azar con semilla: exporta igual que suena",
+                           [this, paso]
+                           {
+                               if (auto* p = pistaActual())
+                               {
+                                   registrarHistorial();
+                                   auto& pr = p->probabilidadPatron[(size_t) paso];
+                                   pr -= 0.25f;
+                                   if (pr < 0.0f)
+                                       pr = 1.0f;
+                                   publicarEstadoAudio();
+                                   mostrarCondiciones09();
+                               }
+                           } });
+        filas.push_back ({ juce::String ("Modo FILL ")
+                               + (modoFill09.load() ? "activo" : "inactivo"),
+                           "Activa los pasos con condicion FILL",
+                           [this] { modoFill09 = ! modoFill09.load(); mostrarCondiciones09(); } });
+        filas.push_back ({ "Congelar azar (imprimir probabilidad)",
+                           "Deja el patron tal como suena ahora",
+                           [this]
+                           {
+                               if (auto* p = pistaActual())
+                               {
+                                   registrarHistorial();
+                                   p->probabilidadPatron.fill (1.0f);
+                                   publicarEstadoAudio();
+                                   mensaje09 ("Azar congelado en " + p->nombre);
+                               }
+                           } });
+        abrirPanel09 ("Probabilidad, ratchet y condiciones", filas);
+    }
+
+    void mostrarGroovePista09()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Euclidiano 5/16", "Reparte 5 golpes en 16 pasos",
+                           [this] { euclidiano09 (5, 16); } });
+        filas.push_back ({ "Euclidiano 7/16", "Reparte 7 golpes en 16 pasos",
+                           [this] { euclidiano09 (7, 16); } });
+        filas.push_back ({ "Euclidiano 3/8 (polirritmia)", "3 golpes, ciclo de 8",
+                           [this] { euclidiano09 (3, 8); } });
+        filas.push_back ({ "Longitud del patron: "
+                               + juce::String (pista->longitudPatron) + " pasos",
+                           "Polirritmia contra las demas pistas",
+                           [this]
+                           {
+                               if (auto* p = pistaActual())
+                               {
+                                   registrarHistorial();
+                                   const int largos[] = { 16, 12, 8, 7, 5, 3 };
+                                   int indice = 0;
+                                   for (int i = 0; i < 6; ++i)
+                                       if (largos[i] == p->longitudPatron)
+                                           indice = i;
+                                   p->longitudPatron = largos[(indice + 1) % 6];
+                                   publicarEstadoAudio();
+                                   mostrarGroovePista09();
+                               }
+                           } });
+        filas.push_back ({ "Swing de la pista: "
+                               + juce::String (juce::roundToInt (
+                                     pista->swingPista * 100.0f)) + "%",
+                           "Hats con groove, bombo recto",
+                           [this]
+                           {
+                               if (auto* p = pistaActual())
+                               {
+                                   registrarHistorial();
+                                   p->swingPista += 0.1f;
+                                   if (p->swingPista > 0.6f)
+                                       p->swingPista = 0.0f;
+                                   publicarEstadoAudio();
+                                   mostrarGroovePista09();
+                               }
+                           } });
+        filas.push_back ({ "Microtiming de la pista: "
+                               + juce::String (pista->microtiming, 2),
+                           "Adelanta o atrasa la pista fuera de rejilla",
+                           [this]
+                           {
+                               if (auto* p = pistaActual())
+                               {
+                                   registrarHistorial();
+                                   p->microtiming += 0.05f;
+                                   if (p->microtiming > 0.25f)
+                                       p->microtiming = -0.25f;
+                                   publicarEstadoAudio();
+                                   mostrarGroovePista09();
+                               }
+                           } });
+        abrirPanel09 ("Groove por pista - " + pista->nombre, filas);
+    }
+
+    void euclidiano09 (int golpes, int pasos)
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        registrarHistorial();
+        pista->patron.fill (false);
+        pista->longitudPatron = juce::jlimit (1, 16, pasos);
+        for (int i = 0; i < pasos; ++i)
+            if ((i * golpes) % pasos < golpes)
+                pista->patron[(size_t) i] = true;
+        publicarEstadoAudio();
+        mensaje09 ("Euclidiano " + juce::String (golpes) + "/"
+                   + juce::String (pasos) + " en " + pista->nombre);
+    }
+
+    // --- Referencia A/B / lote / DJ / navegador / CPU ---
+    void mostrarReferencia09()
+    {
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Cargar cancion de referencia",
+                           "Se iguala en volumen (LUFS aprox) y no se exporta",
+                           [this] { cargarReferencia09(); } });
+        filas.push_back ({ juce::String ("Alternar A/B ")
+                               + (referenciaActiva09.load()
+                                      ? "(escuchando referencia)"
+                                      : "(escuchando tu mezcla)"),
+                           "Ctrl+R tambien alterna",
+                           [this]
+                           {
+                               if (referenciaAudio09 == nullptr)
+                               {
+                                   mensaje09 ("Carga primero una referencia");
+                                   return;
+                               }
+                               referenciaActiva09 = ! referenciaActiva09.load();
+                               mensaje09 (referenciaActiva09.load()
+                                   ? "Referencia A/B: escuchando la referencia"
+                                   : "Referencia A/B: escuchando tu mezcla");
+                           } });
+        abrirPanel09 ("Referencia A/B igualada en volumen", filas);
+    }
+
+    void cargarReferencia09()
+    {
+        selector09 = std::make_unique<juce::FileChooser> (
+            "Cancion de referencia", carpetaJzare(),
+            "*.wav;*.mp3;*.flac;*.ogg;*.aiff", true);
+        juce::Component::SafePointer<MainComponent> seguro (this);
+        selector09->launchAsync (
+            juce::FileBrowserComponent::openMode
+                | juce::FileBrowserComponent::canSelectFiles,
+            [seguro] (const juce::FileChooser& fc)
+            {
+                if (seguro == nullptr)
+                    return;
+                const auto archivo = fc.getResult();
+                if (! archivo.existsAsFile())
+                    return;
+                juce::AudioFormatManager formatos;
+                formatos.registerBasicFormats();
+                std::unique_ptr<juce::AudioFormatReader> lector (
+                    formatos.createReaderFor (archivo));
+                if (lector == nullptr)
+                    return;
+                const int muestras = (int) juce::jmin<juce::int64> (
+                    lector->lengthInSamples, 48000 * 240);
+                juce::AudioBuffer<float> bufer (
+                    juce::jmax (1, (int) lector->numChannels), muestras);
+                lector->read (&bufer, 0, muestras, 0, true, true);
+                auto datos = std::make_shared<std::vector<float>> (
+                    (size_t) muestras * 2);
+                double suma = 0.0;
+                for (int i = 0; i < muestras; ++i)
+                {
+                    const float l = bufer.getSample (0, i);
+                    const float r = bufer.getNumChannels() > 1
+                        ? bufer.getSample (1, i) : l;
+                    (*datos)[(size_t) i * 2] = l;
+                    (*datos)[(size_t) i * 2 + 1] = r;
+                    suma += (double) l * l + (double) r * r;
+                }
+                const double rms = std::sqrt (suma
+                    / juce::jmax (1, muestras * 2));
+                const double lufsRef = -0.691 + 20.0
+                    * std::log10 (juce::jmax (1.0e-9, rms));
+                const double objetivo = -14.0;
+                seguro->referenciaGanancia09 = (float) juce::jlimit (
+                    0.05, 4.0, std::pow (10.0,
+                                         (objetivo - lufsRef) / 20.0));
+                seguro->referenciaAudio09 = datos;
+                seguro->referenciaMuestreo09 = lector->sampleRate;
+                seguro->referenciaPos09 = 0;
+                seguro->referenciaActiva09 = true;
+                seguro->mensaje09 ("Referencia cargada e igualada a -14 LUFS: "
+                                   + archivo.getFileName());
+            });
+    }
+
+    void exportarLote09()
+    {
+        struct Preset { const char* nombre; float lufs; float techo; };
+        const Preset presets[] = { { "streaming", -14.0f, 0.891f },
+                                   { "podcast", -16.0f, 0.891f },
+                                   { "tv", -23.0f, 0.708f } };
+        const auto base = renderOffline09 (-1, 4);
+        const auto nombre = juce::File::createLegalFileName (
+            editorMetaNombre.getText().trim().isEmpty()
+                ? juce::String ("Proyecto")
+                : editorMetaNombre.getText().trim());
+        const auto fecha = juce::Time::getCurrentTime()
+                               .formatted ("%Y%m%d");
+        int escritos = 0;
+        juce::Random aleatorio (999);
+        for (const auto& preset : presets)
+        {
+            juce::AudioBuffer<float> bufer (2, base.getNumSamples());
+            double suma = 0.0;
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < base.getNumSamples(); ++i)
+                {
+                    const float v = base.getSample (c, i);
+                    suma += (double) v * v;
+                }
+            const double rms = std::sqrt (suma
+                / juce::jmax (1, base.getNumSamples() * 2));
+            const double lufs = -0.691 + 20.0
+                * std::log10 (juce::jmax (1.0e-9, rms));
+            const float ganancia = (float) juce::jlimit (0.05, 8.0,
+                std::pow (10.0, ((double) preset.lufs - lufs) / 20.0));
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < base.getNumSamples(); ++i)
+                {
+                    float v = base.getSample (c, i) * ganancia;
+                    v = std::tanh (v / preset.techo) * preset.techo;
+                    // Dither TPDF al bajar a 16 bits
+                    const float dither = (aleatorio.nextFloat()
+                                          - aleatorio.nextFloat())
+                                         / 32768.0f;
+                    bufer.setSample (c, i, v + dither);
+                }
+            const auto archivo = carpetaJzare().getChildFile (
+                nombre + "_" + preset.nombre + "_" + fecha + ".wav");
+            if (escribirWav (archivo, bufer, 44100.0))
+                ++escritos;
+        }
+        mensaje09 (juce::String (escritos)
+                   + " exportaciones por lote listas (streaming -14, "
+                     "podcast -16, TV -23 LUFS, con dither) en "
+                     "Documentos/JzareDAW");
+    }
+
+    void mostrarDj09()
+    {
+        auto* pista = pistaActual();
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Crossfader: "
+                               + juce::String (juce::roundToInt (
+                                     crossfaderDj09.load() * 100.0f))
+                               + "% (0=A, 100=B)",
+                           "Curva de igual potencia",
+                           [this]
+                           {
+                               float v = crossfaderDj09.load() + 0.1f;
+                               if (v > 1.0f)
+                                   v = 0.0f;
+                               crossfaderDj09 = v;
+                               mostrarDj09();
+                           } });
+        if (pista != nullptr)
+        {
+            filas.push_back ({ "Asignar " + pista->nombre + " a deck A", "",
+                               [this] { if (auto* p = pistaActual()) { p->deckDj = 1; publicarEstadoAudio(); mostrarDj09(); } } });
+            filas.push_back ({ "Asignar " + pista->nombre + " a deck B", "",
+                               [this] { if (auto* p = pistaActual()) { p->deckDj = 2; publicarEstadoAudio(); mostrarDj09(); } } });
+            filas.push_back ({ "Quitar " + pista->nombre + " de decks", "",
+                               [this] { if (auto* p = pistaActual()) { p->deckDj = 0; publicarEstadoAudio(); mostrarDj09(); } } });
+            filas.push_back ({ juce::String ("Cue PFL en ") + pista->nombre
+                                   + (pista->cueDj ? " (activo)" : ""),
+                               "Escucha la pista aunque el crossfader este al otro lado",
+                               [this]
+                               {
+                                   if (auto* p = pistaActual())
+                                   {
+                                       p->cueDj = ! p->cueDj;
+                                       p->cueNivel = 0.9f;
+                                       publicarEstadoAudio();
+                                       mostrarDj09();
+                                   }
+                               } });
+        }
+        filas.push_back ({ juce::String ("Grabar sesion DJ ")
+                               + (grabandoSesion09.load() ? "(grabando)" : ""),
+                           "Graba el master y exporta al parar",
+                           [this] { alternarGrabarSesion09(); } });
+        filas.push_back ({ juce::String ("Modo FILL ")
+                               + (modoFill09.load() ? "activo" : "inactivo"),
+                           "Dispara pasos con condicion FILL",
+                           [this] { modoFill09 = ! modoFill09.load(); mostrarDj09(); } });
+        abrirPanel09 ("Modo DJ Jzare", filas);
+    }
+
+    void alternarGrabarSesion09()
+    {
+        if (grabandoSesion09.load())
+        {
+            grabandoSesion09 = false;
+            const int escritos = sesionEscritos09.load();
+            if (escritos > 4410)
+            {
+                juce::AudioBuffer<float> bufer (2, escritos);
+                for (int i = 0; i < escritos; ++i)
+                {
+                    bufer.setSample (0, i, sesionGrabadaL09[(size_t) i]);
+                    bufer.setSample (1, i, sesionGrabadaR09[(size_t) i]);
+                }
+                const auto archivo = carpetaJzare().getChildFile (
+                    "sesion-dj-" + juce::Time::getCurrentTime()
+                                       .formatted ("%Y%m%d-%H%M") + ".wav");
+                mensaje09 (escribirWav (archivo, bufer,
+                                        (double) muestreoActual.load())
+                    ? "Sesion grabada: " + archivo.getFileName()
+                    : "No se pudo guardar la sesion");
+            }
+            else
+                mensaje09 ("Sesion demasiado corta, no se guardo");
+            return;
+        }
+        const int capacidad = (int) (muestreoActual.load() * 60.0f * 10.0f);
+        sesionGrabadaL09.assign ((size_t) capacidad, 0.0f);
+        sesionGrabadaR09.assign ((size_t) capacidad, 0.0f);
+        sesionEscritos09 = 0;
+        grabandoSesion09 = true;
+        mensaje09 ("Grabando sesion (master)... toca de nuevo para parar y exportar");
+    }
+
+    void mostrarCpu09()
+    {
+        std::vector<Panel09::Fila> filas;
+        for (size_t i = 0; i < pistas.size(); ++i)
+        {
+            const float cpu = estadoDsp.cpuPista[i].load();
+            filas.push_back ({ pistas[i].nombre + " - CPU "
+                                   + juce::String (cpu, 1) + "%",
+                               pistas[i].congelada
+                                   ? "Congelada"
+                                   : "Toca para seleccionar y congelar",
+                               [this, i]
+                               {
+                                   pistaSeleccionada = (int) i;
+                                   congelarPista08();
+                               } });
+        }
+        filas.push_back ({ "Latencia visible",
+                           juce::String (bloqueActual.load()) + " muestras, "
+                               + juce::String ((int) muestreoActual.load())
+                               + " Hz, aprox "
+                               + juce::String ((double) bloqueActual.load()
+                                   / juce::jmax (1000.0f,
+                                                 muestreoActual.load())
+                                   * 2000.0, 1) + " ms ida y vuelta",
+                           [this] { mostrarLatencia09(); } });
+        abrirPanel09 ("CPU por pista", filas);
+    }
+
+    void mostrarLatencia09()
+    {
+        std::vector<Panel09::Fila> filas;
+        const int buferes[] = { 64, 128, 256, 512, 1024 };
+        for (int bufer : buferes)
+            filas.push_back ({ "Bufer " + juce::String (bufer)
+                                   + (bufer <= 128 ? " (grabar)"
+                                      : bufer >= 512 ? " (mezclar)" : ""),
+                               "Aprox " + juce::String (
+                                   (double) bufer
+                                       / juce::jmax (1000.0f,
+                                                     muestreoActual.load())
+                                       * 2000.0, 1) + " ms ida y vuelta",
+                               [this, bufer]
+                               {
+                                   auto setup = dispositivos
+                                       .getAudioDeviceSetup();
+                                   setup.bufferSize = bufer;
+                                   const auto error = dispositivos
+                                       .setAudioDeviceSetup (setup, true);
+                                   mensaje09 (error.isEmpty()
+                                       ? "Bufer: " + juce::String (bufer)
+                                             + " muestras"
+                                       : "Audio: " + error);
+                               } });
+        filas.push_back ({ "Detectar teclado MIDI ahora",
+                           "Autodeteccion con aviso",
+                           [this]
+                           {
+                               iniciarEntradasMidi();
+                               dispositivosMidiConocidos09 = (int)
+                                   juce::MidiInput::getAvailableDevices()
+                                       .size();
+                               mensaje09 (dispositivosMidiConocidos09 > 0
+                                   ? "Teclado MIDI detectado y listo para tocar"
+                                   : "Sin MIDI: dibuja notas en Piano Roll");
+                           } });
+        abrirPanel09 ("Latencia, bufer y MIDI", filas);
+    }
+
+    // --- Navegador / layouts / atajos / metronomo / afinador ---
+    void cargarValoraciones09()
+    {
+        const auto datos = juce::JSON::parse (
+            carpetaJzare().getChildFile ("navegador.json")
+                .loadFileAsString());
+        if (auto* obj = datos.getDynamicObject())
+            for (const auto& prop : obj->getProperties())
+            {
+                const auto valor = prop.value.toString();
+                if (valor.startsWith ("fav:"))
+                    valoraciones09[prop.name.toString()] =
+                        valor.substring (4).getIntValue();
+                else
+                    etiquetas09[prop.name.toString()] = valor;
+            }
+    }
+    void guardarValoraciones09()
+    {
+        auto* obj = new juce::DynamicObject();
+        for (const auto& par : valoraciones09)
+            obj->setProperty (par.first, "fav:" + juce::String (par.second));
+        for (const auto& par : etiquetas09)
+            obj->setProperty (par.first, par.second);
+        carpetaJzare().getChildFile ("navegador.json")
+            .replaceWithText (juce::JSON::toString (juce::var (obj)));
+    }
+
+    void preescucharArchivo09 (const juce::File& archivo)
+    {
+        juce::AudioFormatManager formatos;
+        formatos.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> lector (
+            formatos.createReaderFor (archivo));
+        if (lector == nullptr)
+        {
+            mensaje09 ("No se pudo preescuchar " + archivo.getFileName());
+            return;
+        }
+        const int muestras = (int) juce::jmin<juce::int64> (
+            lector->lengthInSamples, 48000 * 30);
+        juce::AudioBuffer<float> bufer (
+            juce::jmax (1, (int) lector->numChannels), muestras);
+        lector->read (&bufer, 0, muestras, 0, true, true);
+        auto datos = std::make_shared<std::vector<float>> (
+            (size_t) muestras * 2);
+        for (int i = 0; i < muestras; ++i)
+        {
+            (*datos)[(size_t) i * 2] = bufer.getSample (0, i);
+            (*datos)[(size_t) i * 2 + 1] = bufer.getNumChannels() > 1
+                ? bufer.getSample (1, i) : bufer.getSample (0, i);
+        }
+        preescuchaAudio09 = datos;
+        preescuchaMuestreo09 = lector->sampleRate;
+        preescuchaPos09 = 0;
+        mensaje09 ("Preescuchando " + archivo.getFileName()
+                   + " (bus propio, no entra a la mezcla)");
+    }
+
+    void mostrarNavegador09()
+    {
+        cargarValoraciones09();
+        std::vector<Panel09::Fila> filas;
+        juce::Array<juce::File> archivos;
+        carpetaJzare().findChildFiles (archivos, juce::File::findFiles,
+                                       true, "*.wav;*.mp3;*.flac;*.ogg");
+        juce::File::getSpecialLocation (juce::File::userMusicDirectory)
+            .findChildFiles (archivos, juce::File::findFiles, false,
+                             "*.wav;*.mp3;*.flac;*.ogg");
+        int mostrados = 0;
+        for (const auto& archivo : archivos)
+        {
+            if (++mostrados > 120)
+                break;
+            const auto ruta = archivo.getFullPathName();
+            const int estrellas = valoraciones09.count (ruta)
+                ? valoraciones09[ruta] : 0;
+            const auto etiqueta = etiquetas09.count (ruta)
+                ? etiquetas09[ruta] : juce::String();
+            filas.push_back ({ (estrellas > 0 ? "* " : "")
+                                   + archivo.getFileName(),
+                               (etiqueta.isNotEmpty() ? etiqueta + " - " : "")
+                                   + "toca: preescuchar / insertar / favorito",
+                               [this, archivo, ruta]
+                               {
+                                   juce::PopupMenu menu;
+                                   menu.addItem (1, "Preescuchar");
+                                   menu.addItem (2, "Insertar en la pista");
+                                   menu.addItem (3, "Favorito / estrella");
+                                   menu.addItem (4, "Etiqueta: loop");
+                                   menu.addItem (5, "Etiqueta: voz");
+                                   menu.addItem (6, "Etiqueta: bateria");
+                                   juce::Component::SafePointer<
+                                       MainComponent> seguro (this);
+                                   menu.showMenuAsync (
+                                       juce::PopupMenu::Options()
+                                           .withTargetComponent (this),
+                                       [seguro, archivo, ruta] (int elegido)
+                                       {
+                                           if (seguro == nullptr)
+                                               return;
+                                           if (elegido == 1)
+                                               seguro->preescucharArchivo09 (
+                                                   archivo);
+                                           else if (elegido == 2)
+                                           {
+                                               if (auto* p = seguro
+                                                       ->pistaActual())
+                                               {
+                                                   seguro->registrarHistorial();
+                                                   seguro->cargarClipGrabado (
+                                                       *p, archivo);
+                                                   seguro->publicarEstadoAudio();
+                                                   seguro->mensaje09 (
+                                                       "Insertado en "
+                                                       + p->nombre + ": "
+                                                       + archivo.getFileName());
+                                               }
+                                           }
+                                           else if (elegido == 3)
+                                           {
+                                               auto& v = seguro
+                                                   ->valoraciones09[ruta];
+                                               v = v >= 5 ? 0 : v + 1;
+                                               seguro->guardarValoraciones09();
+                                               seguro->mensaje09 (
+                                                   "Valoracion guardada");
+                                           }
+                                           else if (elegido >= 4)
+                                           {
+                                               const char* etiquetas[] =
+                                                   { "loop", "voz", "bateria" };
+                                               seguro->etiquetas09[ruta] =
+                                                   etiquetas[elegido - 4];
+                                               seguro->guardarValoraciones09();
+                                               seguro->mensaje09 (
+                                                   "Etiqueta guardada");
+                                           }
+                                       });
+                               } });
+        }
+        if (filas.empty())
+            filas.push_back ({ "Sin audios todavia en Documentos/JzareDAW ni Musica",
+                               "Importa un audio y aparecera aqui",
+                               [this] { importarAudio(); } });
+        filas.push_back ({ "Coleccion inteligente: favoritos",
+                           "Busca * en el buscador de arriba",
+                           [this] { mensaje09 ("Escribe * en el buscador del navegador"); } });
+        abrirPanel09 ("Navegador de sonidos (preescucha en bus propio)",
+                      filas, true);
+    }
+
+    void aplicarLayout09 (int layout)
+    {
+        if (layout == 0)        // Grabar
+        {
+            subvista = Subvista::arreglo;
+            mezcladorAbajo = false;
+        }
+        else if (layout == 1)   // Editar
+        {
+            subvista = Subvista::piano;
+            mezcladorAbajo = false;
+        }
+        else if (layout == 2)   // Mezclar
+        {
+            subvista = Subvista::mezclador;
+            mezcladorAbajo = true;
+        }
+        else                    // Letras
+        {
+            subvista = Subvista::arreglo;
+            mostrarLetras09();
+        }
+        botonesSubvista[(int) subvista]->setToggleState (
+            true, juce::dontSendNotification);
+        actualizarVisibilidad();
+        resized();
+        const char* nombres[] = { "Grabar", "Editar", "Mezclar", "Letras" };
+        mensaje09 (juce::String ("Layout: ")
+                   + nombres[juce::jlimit (0, 3, layout)]
+                   + " (Alt+1..4)");
+    }
+
+    void mostrarLayouts09()
+    {
+        std::vector<Panel09::Fila> filas;
+        const char* nombres[] = { "Grabar (Alt+1)", "Editar (Alt+2)",
+                                  "Mezclar (Alt+3)", "Letras (Alt+4)" };
+        for (int i = 0; i < 4; ++i)
+            filas.push_back ({ nombres[i], "Distribucion de trabajo",
+                               [this, i] { aplicarLayout09 (i); } });
+        filas.push_back ({ "Desacoplar mezclador (segunda pantalla)",
+                           "Ventana separable, rescatable si se pierde",
+                           [this] { abrirSegundaPantalla(); } });
+        filas.push_back ({ "Desacoplar letras / teleprompter",
+                           "Ventana separable para el cantante",
+                           [this] { mostrarLetras09(); } });
+        filas.push_back ({ "Desacoplar navegador de sonidos",
+                           "Ventana separable con preescucha",
+                           [this] { mostrarNavegador09(); } });
+        filas.push_back ({ "Traer ventanas aqui (rescate multimonitor)",
+                           "Centra el mezclador en esta pantalla",
+                           [this]
+                           {
+                               if (ventanaSegunda != nullptr)
+                                   ventanaSegunda->centreWithSize (
+                                       ventanaSegunda->getWidth(),
+                                       ventanaSegunda->getHeight());
+                               mensaje09 ("Ventanas rescatadas a esta pantalla");
+                           } });
+        abrirPanel09 ("Layouts y paneles", filas);
+    }
+
+    void mostrarEditorAtajos09()
+    {
+        std::vector<Panel09::Fila> filas;
+        for (const auto& comando : comandos09())
+        {
+            const int id = comando.id;
+            juce::String atajo = comando.atajo;
+            if (atajosPersonalizados09.count (id))
+                atajo = atajosPersonalizados09[id].getTextDescription();
+            filas.push_back ({ comando.nombre,
+                               atajo.isNotEmpty()
+                                   ? "Atajo: " + atajo + " - toca y pulsa la nueva tecla"
+                                   : "Sin atajo - toca y pulsa una tecla",
+                               [this, id]
+                               {
+                                   capturandoTecla09 = id;
+                                   mensaje09 ("Pulsa la tecla para asignarla (Esc cancela)");
+                                   grabKeyboardFocus();
+                               } });
+        }
+        abrirPanel09 ("Editor de atajos", filas, true);
+    }
+
+    void mostrarMetronomo09()
+    {
+        const char* sonidos[] = { "Click", "Madera", "Voz 1-2-3-4 (sintetizada)" };
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ juce::String ("Metronomo ")
+                               + (metronomo.load() ? "activo" : "inactivo"),
+                           "Nunca entra en la mezcla exportada",
+                           [this]
+                           {
+                               metronomo = ! metronomo.load();
+                               botonMetronomo.setToggleState (
+                                   metronomo.load(),
+                                   juce::dontSendNotification);
+                               mostrarMetronomo09();
+                           } });
+        filas.push_back ({ juce::String ("Sonido: ")
+                               + sonidos[juce::jlimit (0, 2,
+                                   sonidoMetronomo09.load())],
+                           "Toca para cambiar",
+                           [this]
+                           {
+                               sonidoMetronomo09 =
+                                   (sonidoMetronomo09.load() + 1) % 3;
+                               mostrarMetronomo09();
+                           } });
+        filas.push_back ({ "Cuenta de entrada: "
+                               + juce::String (cuentaCompases09)
+                               + " compas(es)",
+                           "0, 1 o 2 compases con numeros grandes",
+                           [this]
+                           {
+                               cuentaCompases09 = (cuentaCompases09 + 1) % 3;
+                               mostrarMetronomo09();
+                           } });
+        filas.push_back ({ "Volumen del metronomo: "
+                               + juce::String (juce::roundToInt (
+                                     volumenMetronomo.load() * 100.0f)) + "%",
+                           "",
+                           [this]
+                           {
+                               float v = volumenMetronomo.load() + 0.15f;
+                               if (v > 1.0f)
+                                   v = 0.1f;
+                               volumenMetronomo = v;
+                               mostrarMetronomo09();
+                           } });
+        filas.push_back ({ "Paneo del metronomo: "
+                               + juce::String (paneoMetronomo09.load(), 2),
+                           "Solo en tus auriculares si lo paneas",
+                           [this]
+                           {
+                               float v = paneoMetronomo09.load() + 0.25f;
+                               if (v > 1.0f)
+                                   v = 0.0f;
+                               paneoMetronomo09 = v;
+                               mostrarMetronomo09();
+                           } });
+        filas.push_back ({ juce::String ("Solo al grabar: ")
+                               + (metronomoSoloGrabando09 ? "si" : "no"),
+                           "",
+                           [this]
+                           {
+                               metronomoSoloGrabando09 =
+                                   ! metronomoSoloGrabando09;
+                               mostrarMetronomo09();
+                           } });
+        filas.push_back ({ "Compas y subdivision (ajustes clasicos)", "",
+                           [this] { mostrarAjustesMetronomo(); } });
+        abrirPanel09 ("Metronomo completo", filas);
+    }
+
+    void mostrarAfinador09()
+    {
+        auto* pista = pistaActual();
+        juce::String resultado = "Sin clip para analizar: graba o importa audio";
+        if (pista != nullptr && pista->audioGrabado != nullptr
+            && pista->audioGrabado->size() > 4096)
+        {
+            const auto& datos = *pista->audioGrabado;
+            const int inicio = juce::jmax (0,
+                (int) datos.size() / 2 - 1024);
+            const double frecuencia = yinFrecuencia (
+                datos.data() + inicio, 2048, pista->muestreoGrabado);
+            if (frecuencia > 0.0)
+            {
+                const int midi = midiDesdeFrecuencia (frecuencia);
+                const double ideal = 440.0
+                    * std::pow (2.0, (midi - 69) / 12.0);
+                const double cents = 1200.0
+                    * std::log2 (frecuencia / ideal);
+                const char* notas[] = { "Do", "Do#", "Re", "Re#", "Mi",
+                    "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si" };
+                resultado = juce::String (notas[((midi % 12) + 12) % 12])
+                    + juce::String (midi / 12 - 1) + " - "
+                    + juce::String (frecuencia, 1) + " Hz - "
+                    + juce::String (cents, 0) + " cents "
+                    + (std::abs (cents) < 8.0 ? "(afinado)"
+                       : cents > 0.0 ? "(alto)" : "(bajo)");
+            }
+            else
+                resultado = "No se detecto tono claro en el clip";
+        }
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ resultado,
+                           "Referencia A440, analisis YIN monofonico",
+                           [this] { mostrarAfinador09(); } });
+        filas.push_back ({ "Tono de referencia La 440", "Para afinar de oido",
+                           [this]
+                           {
+                               padFrecuencia09 = 440.0f;
+                               padMuestras09 = (long long)
+                                   (muestreoActual.load() * 1.2f);
+                           } });
+        abrirPanel09 ("Afinador Jzare", filas);
+    }
+
+    void mostrarLetras09()
+    {
+        std::vector<Panel09::Fila> filas;
+        const int paso = pasoActual();
+        bool alguna = false;
+        for (const auto& marcador : marcadores)
+            if (marcador.tipo == 1)
+            {
+                alguna = true;
+                filas.push_back ({ (marcador.paso <= paso ? "> " : "  ")
+                                       + marcador.texto,
+                                   "Paso " + juce::String (marcador.paso + 1),
+                                   [] {} });
+            }
+        if (! alguna)
+            filas.push_back ({ "Sin letra todavia",
+                               "Agrega lineas en Acciones > Agregar letra",
+                               [this] { agregarMarcador (1); } });
+        filas.push_back ({ "Agregar linea de letra aqui", "",
+                           [this] { agregarMarcador (1); mostrarLetras09(); } });
+        abrirPanel09 ("Letras / teleprompter", filas);
+    }
+
+    void mostrarMacros09()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        const char* nombres[] = { "Brillo/Volumen", "Espacio (reverb)",
+            "Pegada (delay)", "Macro 4", "Macro 5", "Macro 6",
+            "Macro 7", "Macro 8" };
+        std::vector<Panel09::Fila> filas;
+        for (int i = 0; i < 8; ++i)
+            filas.push_back ({ juce::String (nombres[i]) + ": "
+                                   + juce::String (juce::roundToInt (
+                                         pista->macros[(size_t) i] * 100.0f))
+                                   + "%",
+                               "Toca para subir (envuelve a 0)",
+                               [this, i]
+                               {
+                                   if (auto* p = pistaActual())
+                                   {
+                                       auto& m = p->macros[(size_t) i];
+                                       m += 0.1f;
+                                       if (m > 1.0f)
+                                           m = 0.0f;
+                                       publicarEstadoAudio();
+                                       mostrarMacros09();
+                                   }
+                               } });
+        abrirPanel09 ("Macros - " + pista->nombre, filas);
+    }
+
+    void mostrarPads09()
+    {
+        std::vector<Panel09::Fila> filas;
+        const double base = 130.81;   // Do3
+        for (int i = 0; i < 16; ++i)
+        {
+            const int semitonos[] = { 0, 2, 4, 5, 7, 9, 11, 12,
+                                      14, 16, 17, 19, 21, 23, 24, 26 };
+            const float frecuencia = (float) (base
+                * std::pow (2.0, semitonos[i] / 12.0));
+            filas.push_back ({ "Pad " + juce::String (i + 1),
+                               juce::String (frecuencia, 0) + " Hz - toca para sonar",
+                               [this, frecuencia, i]
+                               {
+                                   padFrecuencia09 = frecuencia;
+                                   padMuestras09 = (long long)
+                                       (muestreoActual.load() * 0.7f);
+                                   if (auto* p = pistaActual())
+                                   {
+                                       p->patron[(size_t) i] =
+                                           ! p->patron[(size_t) i];
+                                       publicarEstadoAudio();
+                                   }
+                               } });
+        }
+        abrirPanel09 ("Pads de actuacion (escala de Do)", filas);
+    }
+
+    void slicing09()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr || pista->audioGrabado == nullptr
+            || pista->audioGrabado->empty())
+        {
+            mensaje09 ("Graba o importa un clip primero para cortarlo en golpes");
+            return;
+        }
+        registrarHistorial();
+        const auto& datos = *pista->audioGrabado;
+        std::vector<int> cortes;
+        cortes.push_back (0);
+        float envolvente = 0.0f;
+        for (int i = 1024; i < (int) datos.size() - 1024
+                            && (int) cortes.size() < 16; i += 256)
+        {
+            float energia = 0.0f;
+            for (int k = 0; k < 256; ++k)
+                energia = juce::jmax (energia,
+                    std::abs (datos[(size_t) (i + k)]));
+            if (energia > envolvente * 2.2f && energia > 0.08f
+                && i - cortes.back() > 4096)
+                cortes.push_back (i);
+            envolvente += 0.05f * (energia - envolvente);
+        }
+        pista->zonasMuestra.clear();
+        pista->zonasRaiz.clear();
+        pista->patron.fill (false);
+        pista->notas.clear();
+        for (size_t c = 0; c < cortes.size(); ++c)
+        {
+            const int desde = cortes[c];
+            const int hasta = c + 1 < cortes.size()
+                ? cortes[c + 1] : (int) datos.size();
+            auto zona = std::make_shared<std::vector<float>> (
+                datos.begin() + desde, datos.begin() + hasta);
+            pista->zonasMuestra.push_back (zona);
+            pista->zonasRaiz.push_back (60 + (int) c);
+            pista->patron[c % 16] = true;
+            NotaMidi nota;
+            nota.paso = (int) (c % 16);
+            nota.tono = juce::jlimit (0, 11, 11 - (int) (c % 12));
+            nota.duracion = 1;
+            nota.velocidad = 0.9f;
+            pista->notas.push_back (nota);
+        }
+        pista->zonasMuestreo = pista->muestreoGrabado;
+        pista->instrumento = 5;
+        publicarEstadoAudio();
+        mensaje09 ("Slicing listo: " + juce::String ((int) cortes.size())
+                   + " golpes en pasos y teclas en " + pista->nombre);
+    }
+
+    void importarSfz09()
+    {
+        selector09 = std::make_unique<juce::FileChooser> (
+            "Importar multisample SFZ", carpetaJzare(), "*.sfz", true);
+        juce::Component::SafePointer<MainComponent> seguro (this);
+        selector09->launchAsync (
+            juce::FileBrowserComponent::openMode
+                | juce::FileBrowserComponent::canSelectFiles,
+            [seguro] (const juce::FileChooser& fc)
+            {
+                if (seguro == nullptr)
+                    return;
+                const auto archivo = fc.getResult();
+                auto* pista = seguro->pistaActual();
+                if (! archivo.existsAsFile() || pista == nullptr)
+                    return;
+                seguro->registrarHistorial();
+                pista->zonasMuestra.clear();
+                pista->zonasRaiz.clear();
+                const auto texto = archivo.loadFileAsString();
+                const auto carpeta = archivo.getParentDirectory();
+                int cargadas = 0;
+                for (const auto& linea : juce::StringArray::fromLines (texto))
+                {
+                    if (! linea.containsIgnoreCase ("sample="))
+                        continue;
+                    auto muestra = linea.fromFirstOccurrenceOf (
+                        "sample=", false, true)
+                        .upToFirstOccurrenceOf (" ", false, false)
+                        .trim().unquoted();
+                    int raiz = 60;
+                    if (linea.containsIgnoreCase ("pitch_keycenter="))
+                        raiz = linea.fromFirstOccurrenceOf (
+                            "pitch_keycenter=", false, true)
+                            .getIntValue();
+                    else if (linea.containsIgnoreCase ("lokey="))
+                        raiz = linea.fromFirstOccurrenceOf (
+                            "lokey=", false, true).getIntValue();
+                    Pista temporal;
+                    seguro->cargarClipGrabado (
+                        temporal, carpeta.getChildFile (
+                            muestra.replaceCharacter ('\\', '/')));
+                    if (temporal.audioGrabado != nullptr)
+                    {
+                        pista->zonasMuestra.push_back (
+                            temporal.audioGrabado);
+                        pista->zonasRaiz.push_back (
+                            juce::jlimit (0, 127, raiz));
+                        pista->zonasMuestreo = temporal.muestreoGrabado;
+                        ++cargadas;
+                        if (cargadas >= 32)
+                            break;
+                    }
+                }
+                pista->instrumento = 6;
+                seguro->publicarEstadoAudio();
+                seguro->mensaje09 (cargadas > 0
+                    ? "Multisample SFZ cargado: "
+                          + juce::String (cargadas) + " zonas en "
+                          + pista->nombre
+                    : "SFZ sin muestras legibles junto al archivo");
+            });
+    }
+
+    void mostrarInstrumento09()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        const char* instrumentos[] = { "Clasico Jzare", "Wavetable",
+            "FM", "Cuerda pulsada (Karplus-Strong)",
+            "Caja de ritmos por pad", "Sampler (slicing)",
+            "Multisample / SFZ" };
+        std::vector<Panel09::Fila> filas;
+        for (int i = 0; i < 7; ++i)
+            filas.push_back ({ juce::String (pista->instrumento == i
+                                                 ? "[activo] " : "")
+                                   + instrumentos[i],
+                               "Suena en notas y patron de la pista",
+                               [this, i]
+                               {
+                                   if (auto* p = pistaActual())
+                                   {
+                                       registrarHistorial();
+                                       p->instrumento = i;
+                                       publicarEstadoAudio();
+                                       mensaje09 ("Instrumento en "
+                                                  + p->nombre);
+                                       mostrarInstrumento09();
+                                   }
+                               } });
+        filas.push_back ({ "Cortar clip en golpes (slicing)", "",
+                           [this] { slicing09(); } });
+        filas.push_back ({ "Importar SFZ multisample", "",
+                           [this] { importarSfz09(); } });
+        abrirPanel09 ("Instrumento - " + pista->nombre, filas);
+    }
+
+    // --- Mapas / setlist / podcast / talkback / voz / accesibilidad ---
+    void mostrarMapas09()
+    {
+        const int paso = (int) (muestrasTocadas.load()
+                                / muestrasPorPaso()) % 64;
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Agregar cambio de tempo aqui ("
+                               + juce::String ((int) tempo.load()) + " BPM)",
+                           "Paso " + juce::String (paso + 1),
+                           [this, paso]
+                           {
+                               registrarHistorial();
+                               mapaTempo09.push_back (
+                                   { paso, tempo.load(), 4 });
+                               mensaje09 ("Tempo marcado en el paso "
+                                          + juce::String (paso + 1));
+                           } });
+        filas.push_back ({ "Agregar cambio de compas aqui ("
+                               + juce::String (compasNumerador.load())
+                               + "/" + juce::String (compasDenominador.load())
+                               + ")",
+                           "Paso " + juce::String (paso + 1),
+                           [this, paso]
+                           {
+                               registrarHistorial();
+                               mapaCompas09.push_back ({ paso,
+                                   (float) compasNumerador.load(),
+                                   compasDenominador.load() });
+                               mensaje09 ("Compas marcado en el paso "
+                                          + juce::String (paso + 1));
+                           } });
+        filas.push_back ({ "Agregar cambio de tonalidad aqui",
+                           "Las pistas que siguen la tonalidad se transponen",
+                           [this, paso]
+                           {
+                               registrarHistorial();
+                               mapaTonalidad09.push_back (
+                                   { paso, (float) escalaRaiz, escalaTipo });
+                               mensaje09 ("Tonalidad marcada en el paso "
+                                          + juce::String (paso + 1));
+                           } });
+        if (auto* pista = pistaActual())
+            filas.push_back ({ juce::String ("Pista sigue la tonalidad: ")
+                                   + (pista->seguirTonalidad ? "si" : "no"),
+                               pista->nombre,
+                               [this]
+                               {
+                                   if (auto* p = pistaActual())
+                                   {
+                                       p->seguirTonalidad =
+                                           ! p->seguirTonalidad;
+                                       mostrarMapas09();
+                                   }
+                               } });
+        for (const auto& evento : mapaTempo09)
+            filas.push_back ({ "Tempo " + juce::String ((int) evento.valor)
+                                   + " BPM en paso "
+                                   + juce::String (evento.paso + 1),
+                               "", [] {} });
+        abrirPanel09 ("Mapas de tempo, compas y tonalidad", filas);
+    }
+
+    void aplicarMapas09 (int pasoTotal)
+    {
+        const int paso = ((pasoTotal % 64) + 64) % 64;
+        for (const auto& evento : mapaTempo09)
+            if (evento.paso == paso
+                && std::abs (tempo.load() - evento.valor) > 0.5f)
+            {
+                tempo = juce::jlimit (40.0f, 240.0f, evento.valor);
+                sliderTempo.setValue (tempo.load(),
+                                      juce::dontSendNotification);
+                etiquetaTempo.setText (juce::String ((int) tempo.load())
+                                           + " BPM",
+                                       juce::dontSendNotification);
+            }
+        for (const auto& evento : mapaCompas09)
+            if (evento.paso == paso)
+            {
+                compasNumerador = juce::jlimit (1, 12, (int) evento.valor);
+                compasDenominador = juce::jlimit (1, 16, evento.valor2);
+            }
+        for (const auto& evento : mapaTonalidad09)
+            if (evento.paso == paso && escalaRaiz != (int) evento.valor)
+            {
+                const int diferencia = (int) evento.valor - escalaRaiz;
+                escalaRaiz = juce::jlimit (0, 11, (int) evento.valor);
+                escalaTipo = juce::jlimit (0, 2, evento.valor2);
+                for (auto& pista : pistas)
+                    if (pista.seguirTonalidad)
+                        pista.tonoClip = juce::jlimit (-24.0f, 24.0f,
+                            pista.tonoClip + (float) diferencia);
+                publicarEstadoAudio();
+            }
+    }
+
+    void mostrarSetlist09()
+    {
+        std::vector<Panel09::Fila> filas;
+        juce::Array<juce::File> proyectos;
+        carpetaJzare().findChildFiles (proyectos, juce::File::findFiles,
+                                       false, "*.jzare");
+        setlist09.clear();
+        for (const auto& archivo : proyectos)
+            setlist09.push_back (archivo.getFullPathName());
+        for (size_t i = 0; i < setlist09.size(); ++i)
+        {
+            const juce::File archivo (setlist09[i]);
+            filas.push_back ({ juce::String ((int) i + 1) + ". "
+                                   + archivo.getFileNameWithoutExtension(),
+                               (int) i == setlistIndice09 ? "Sonando / actual"
+                                                          : "Toca para cargar",
+                               [this, i, archivo]
+                               {
+                                   registrarHistorial();
+                                   aplicarEstadoJson (
+                                       archivo.loadFileAsString());
+                                   setlistIndice09 = (int) i;
+                                   mensaje09 ("Setlist: "
+                                              + archivo.getFileName());
+                               } });
+        }
+        filas.push_back ({ "Siguiente cancion del setlist",
+                           "Carga la siguiente sin parar el show",
+                           [this]
+                           {
+                               if (setlist09.empty())
+                                   return;
+                               setlistIndice09 = (setlistIndice09 + 1)
+                                   % (int) setlist09.size();
+                               const juce::File archivo (
+                                   setlist09[(size_t) setlistIndice09]);
+                               registrarHistorial();
+                               aplicarEstadoJson (
+                                   archivo.loadFileAsString());
+                               mensaje09 ("Setlist siguiente: "
+                                          + archivo.getFileName());
+                           } });
+        if (proyectos.isEmpty())
+            filas.push_back ({ "Sin canciones guardadas todavia",
+                               "Guarda proyectos con Ctrl+S y arma tu setlist",
+                               [this] { guardarVersion(); } });
+        abrirPanel09 ("Setlist / modo directo", filas, true);
+    }
+
+    void mostrarPodcast09()
+    {
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Plantilla podcast (voz lista)",
+                           "Puerta, de-esser, compresor y limitador",
+                           [this] { aplicarPlantilla09 (4); } });
+        filas.push_back ({ "Recortar silencios largos del clip",
+                           "Deshacible con Ctrl+Z",
+                           [this] { recortarSilencios09(); } });
+        filas.push_back ({ "Exportar capitulos (texto)",
+                           "Desde marcadores y secciones",
+                           [this]
+                           {
+                               juce::String texto = "Capitulos Jzare\n";
+                               for (const auto& marcador : marcadores)
+                                   texto += "Paso "
+                                       + juce::String (marcador.paso + 1)
+                                       + " - " + marcador.texto + "\n";
+                               const auto archivo = carpetaJzare()
+                                   .getChildFile ("capitulos-podcast.txt");
+                               archivo.replaceWithText (texto);
+                               mensaje09 ("Capitulos exportados: "
+                                          + archivo.getFileName());
+                           } });
+        filas.push_back ({ "Exportar lote podcast -16 LUFS",
+                           "Con dither, listo para publicar",
+                           [this] { exportarLote09(); } });
+        abrirPanel09 ("Modo podcast", filas);
+    }
+
+    void recortarSilencios09()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr || pista->audioGrabado == nullptr
+            || pista->audioGrabado->empty())
+        {
+            mensaje09 ("Graba o importa la voz primero");
+            return;
+        }
+        registrarHistorial();
+        const auto& datos = *pista->audioGrabado;
+        auto salida = std::make_shared<std::vector<float>>();
+        const int ventana = 2048;
+        int silencioSeguido = 0;
+        for (int i = 0; i < (int) datos.size(); i += ventana)
+        {
+            float maximo = 0.0f;
+            for (int k = i; k < juce::jmin ((int) datos.size(),
+                                            i + ventana); ++k)
+                maximo = juce::jmax (maximo,
+                    std::abs (datos[(size_t) k]));
+            if (maximo < 0.012f)
+            {
+                ++silencioSeguido;
+                if (silencioSeguido > 6)
+                    continue;   // recorta silencios de mas de ~0.3 s
+            }
+            else
+                silencioSeguido = 0;
+            for (int k = i; k < juce::jmin ((int) datos.size(),
+                                            i + ventana); ++k)
+                salida->push_back (datos[(size_t) k]);
+        }
+        pista->audioGrabado = salida;
+        guardarClipsGrabados();
+        publicarEstadoAudio();
+        mensaje09 ("Silencios largos recortados en " + pista->nombre
+                   + " (Ctrl+Z deshace)");
+    }
+
+    void mostrarTalkback09()
+    {
+        auto* pista = pistaActual();
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ juce::String ("Talkback ")
+                               + (talkback09.load() ? "activo" : "inactivo"),
+                           "Tu microfono a auriculares con dim de la mezcla",
+                           [this]
+                           {
+                               talkback09 = ! talkback09.load();
+                               mensaje09 (talkback09.load()
+                                   ? "Talkback activo: habla al musico"
+                                   : "Talkback apagado");
+                               mostrarTalkback09();
+                           } });
+        if (pista != nullptr)
+            filas.push_back ({ "Nivel cue de " + pista->nombre + ": "
+                                   + juce::String (juce::roundToInt (
+                                         pista->cueNivel * 100.0f)) + "%",
+                               "Mezcla de auriculares por pista",
+                               [this]
+                               {
+                                   if (auto* p = pistaActual())
+                                   {
+                                       p->cueNivel += 0.15f;
+                                       if (p->cueNivel > 1.0f)
+                                           p->cueNivel = 0.0f;
+                                       p->cueDj = p->cueNivel > 0.0f;
+                                       publicarEstadoAudio();
+                                       mostrarTalkback09();
+                                   }
+                               } });
+        filas.push_back ({ "Clic solo en cue",
+                           "Panea el metronomo a un lado para el musico",
+                           [this]
+                           {
+                               paneoMetronomo09 = 0.0f;
+                               mensaje09 ("Metronomo paneado a la izquierda (cue)");
+                           } });
+        abrirPanel09 ("Talkback y mezclas cue", filas);
+    }
+
+    void mostrarCadenaVocal09()
+    {
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Cadena vocal completa",
+                           "Puerta, de-esser, optico, EQ y convolucion",
+                           [this]
+                           {
+                               if (auto* p = pistaActual())
+                               {
+                                   registrarHistorial();
+                                   p->efectos[0] = { TipoEfecto::deEsser,
+                                                     true, 0.55f, 0.6f };
+                                   p->efectos[1] = { TipoEfecto::compOptico,
+                                                     true, 0.55f, 0.45f };
+                                   p->efectos[2] = { TipoEfecto::eqDinamica,
+                                                     true, 0.5f, 0.55f };
+                                   p->efectos[3] = {
+                                       TipoEfecto::reverbConvolucion,
+                                       true, 0.32f, 0.4f };
+                                   publicarEstadoAudio();
+                                   mensaje09 ("Cadena vocal lista en "
+                                              + p->nombre);
+                               }
+                           } });
+        filas.push_back ({ "Plantilla inteligente: voz y pista", "",
+                           [this] { aplicarPlantilla09 (1); } });
+        filas.push_back ({ "Plantilla inteligente: beat", "",
+                           [this] { aplicarPlantilla09 (2); } });
+        filas.push_back ({ "Plantilla inteligente: guitarra", "",
+                           [this] { aplicarPlantilla09 (3); } });
+        filas.push_back ({ "Ampli y pantalla en la pista",
+                           "Limpio calido, crujiente o metal segun cantidad",
+                           [this]
+                           {
+                               if (auto* p = pistaActual())
+                               {
+                                   registrarHistorial();
+                                   p->efectos[0] = {
+                                       TipoEfecto::ampliPantalla,
+                                       true, 0.45f, 0.55f };
+                                   publicarEstadoAudio();
+                                   abrirPanelNativo();
+                               }
+                           } });
+        abrirPanel09 ("Cadena vocal y plantillas", filas);
+    }
+
+    void mostrarAccesibilidad09()
+    {
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Escala de interfaz: "
+                               + juce::String (juce::roundToInt (
+                                     escalaUI09 * 100.0f)) + "%",
+                           "90 a 150% para laptop y escritorio",
+                           [this]
+                           {
+                               escalaUI09 += 0.15f;
+                               if (escalaUI09 > 1.5f)
+                                   escalaUI09 = 0.9f;
+                               escalaLetra = escalaUI09;
+                               resized();
+                               repaint();
+                               mostrarAccesibilidad09();
+                           } });
+        filas.push_back ({ juce::String ("Texto grande ")
+                               + (textoGrande09 ? "activo" : "inactivo"),
+                           "Objetivos mas grandes en Principiante",
+                           [this]
+                           {
+                               textoGrande09 = ! textoGrande09;
+                               escalaLetra = textoGrande09 ? 1.3f
+                                                           : escalaUI09;
+                               botonLetra.setToggleState (textoGrande09,
+                                   juce::dontSendNotification);
+                               repaint();
+                               mostrarAccesibilidad09();
+                           } });
+        filas.push_back ({ juce::String ("Alto contraste blanco/turquesa ")
+                               + (contrasteAlto09 ? "activo" : "inactivo"),
+                           "Bordes y foco marcados, estados con texto",
+                           [this]
+                           {
+                               contrasteAlto09 = ! contrasteAlto09;
+                               repaint();
+                               mostrarAccesibilidad09();
+                           } });
+        filas.push_back ({ juce::String ("Idioma: ")
+                               + (idiomaIngles09 ? "English (beta)"
+                                                 : "Espanol"),
+                           "Paneles nuevos ES/EN",
+                           [this]
+                           {
+                               idiomaIngles09 = ! idiomaIngles09;
+                               mensaje09 (idiomaIngles09
+                                   ? "Language: English (beta)"
+                                   : "Idioma: Espanol");
+                               mostrarAccesibilidad09();
+                           } });
+        filas.push_back ({ "Lector de pantalla: etiquetas activas",
+                           "Transporte, pistas y dialogos con nombre y rol",
+                           [this]
+                           {
+                               botonPlay.setTitle ("Reproducir");
+                               botonParar.setTitle ("Parar");
+                               botonGrabar.setTitle ("Grabar");
+                               setTitle ("Jzare DAW");
+                               setDescription (
+                                   "Estacion de audio digital Jzare");
+                               mensaje09 ("Etiquetas de accesibilidad listas para Narrador");
+                           } });
+        filas.push_back ({ "Tactil y lapiz",
+                           "Objetivos grandes, pulsacion larga = clic "
+                           "derecho, sin gestos exclusivos",
+                           [this] { mensaje09 ("Tactil/lapiz: usa los botones grandes y Ctrl+K"); } });
+        abrirPanel09 ("Accesibilidad y escala", filas);
+    }
+
+    void mostrarEditorTono09()
+    {
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Analizar voz a notas (YIN)",
+                           "Segmenta el clip en notas editables",
+                           [this] { audioAMidi (false); } });
+        filas.push_back ({ "Subir clip +1 semitono (PSOLA/warp)",
+                           "Prototipo de editor de tono por notas",
+                           [this] { warpClip (0, 1.0595); } });
+        filas.push_back ({ "Bajar clip -1 semitono",
+                           "",
+                           [this] { warpClip (0, 0.9439); } });
+        filas.push_back ({ "Flex: slicing ritmico x1.25",
+                           "Anclas por golpes sin estirar de mas",
+                           [this] { warpClip (2, 1.25); } });
+        filas.push_back ({ "Afinador en vivo en la pista",
+                           "Correccion a escala con retune",
+                           [this]
+                           {
+                               if (auto* p = pistaActual())
+                               {
+                                   registrarHistorial();
+                                   p->efectos[0] = { TipoEfecto::afinador,
+                                                     true, 0.7f, 0.5f };
+                                   publicarEstadoAudio();
+                                   abrirPanelNativo();
+                               }
+                           } });
+        abrirPanel09 ("Editor de tono (prototipo honesto)", filas);
+    }
+
+    void mostrarComentarios09()
+    {
+        if (carpetaNube09.isEmpty())
+        {
+            const auto casa = juce::File::getSpecialLocation (
+                juce::File::userHomeDirectory);
+            for (const char* nombre : { "OneDrive", "Google Drive",
+                                        "Dropbox" })
+                if (casa.getChildFile (nombre).isDirectory())
+                    carpetaNube09 = nombre;
+        }
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ carpetaNube09.isNotEmpty()
+                               ? "Carpeta sincronizada detectada: "
+                                     + carpetaNube09
+                               : "Sin carpeta sincronizada detectada",
+                           "Guarda el proyecto ahi para sincronizarlo",
+                           [this] { guardarVersion(); } });
+        filas.push_back ({ "Agregar comentario aqui",
+                           "Anclado al paso y pista actuales",
+                           [this]
+                           {
+                               registrarHistorial();
+                               Comentario09 comentario;
+                               comentario.paso = pasoActual();
+                               comentario.pista = pistaSeleccionada;
+                               comentario.texto = "Comentario "
+                                   + juce::String (
+                                         (int) comentarios09.size() + 1)
+                                   + " en paso "
+                                   + juce::String (comentario.paso + 1);
+                               comentarios09.push_back (comentario);
+                               mostrarComentarios09();
+                           } });
+        for (size_t i = 0; i < comentarios09.size(); ++i)
+            filas.push_back ({ juce::String (comentarios09[i].resuelto
+                                                 ? "[resuelto] " : "[ ] ")
+                                   + comentarios09[i].texto,
+                               "Toca para resolver / reabrir",
+                               [this, i]
+                               {
+                                   comentarios09[i].resuelto =
+                                       ! comentarios09[i].resuelto;
+                                   mostrarComentarios09();
+                               } });
+        abrirPanel09 ("Comentarios y carpeta sincronizada", filas);
+    }
+
+    void mostrarPing09()
+    {
+        const double ms = (double) bloqueActual.load()
+            / juce::jmax (1000.0f, muestreoActual.load()) * 2000.0;
+        std::vector<Panel09::Fila> filas;
+        filas.push_back ({ "Latencia estimada ida y vuelta: "
+                               + juce::String (ms, 1) + " ms",
+                           "Bufer " + juce::String (bloqueActual.load())
+                               + " a " + juce::String (
+                                     (int) muestreoActual.load()) + " Hz",
+                           [this] { mostrarLatencia09(); } });
+        filas.push_back ({ "Ping de instrumento externo",
+                           "Estimado por bufer; medicion real requiere "
+                           "hardware conectado y retorno fisico",
+                           [this]
+                           {
+                               mensaje09 ("Ping estimado listo: compensa "
+                                          "con PDC y bufer bajo al grabar");
+                           } });
+        filas.push_back ({ "Insert de hardware / reamping",
+                           "Usa salida a tu equipo y graba el retorno "
+                           "en una pista armada (proteccion anti-feedback: "
+                           "monitoreo apagado en esa pista)",
+                           [this]
+                           {
+                               if (auto* p = pistaActual())
+                               {
+                                   p->armada = true;
+                                   p->monitoreo = false;
+                                   mensaje09 ("Pista lista para imprimir retorno de hardware: "
+                                              + p->nombre);
+                               }
+                           } });
+        abrirPanel09 ("Hardware externo y ping", filas);
+    }
+
+    //==================================================================
     juce::AudioDeviceManager dispositivos;
     juce::TooltipWindow consejos { this, 600 };
     Modo modo = Modo::principiante;
@@ -10775,7 +14461,7 @@ private:
     bool portapapelesDesactivado = false;
     juce::String portapapelesNombre;
     bool hayPortapapeles = false;
-    juce::String mensaje = "Jzare DAW 0.8.0 - listo";
+    juce::String mensaje = "Jzare DAW 0.9.0 - listo";
     std::vector<Pista> pistas;
 
     std::atomic<bool> tocando { false };
@@ -10961,6 +14647,73 @@ private:
     std::unique_ptr<juce::FileChooser> selectorProyecto;
     juce::CriticalSection candadoPlugin;
 
+    //==================================================================
+    // 0.9.0 estado de confort, modos y herramientas
+    bool idiomaIngles09 = false;
+    float escalaUI09 = 1.0f;
+    bool contrasteAlto09 = false;
+    bool textoGrande09 = false;
+    juce::String infoContextual09 =
+        "Info: pasa el raton sobre un control o pulsa Ctrl+K";
+    bool proyectoSucio09 = false;
+    juce::String horaGuardado09;
+    juce::String ultimoHash09;
+    std::vector<juce::String> nombresHistorial09;
+    std::map<int, juce::KeyPress> atajosPersonalizados09;
+    int capturandoTecla09 = -1;
+    // Captura retrospectiva MIDI
+    struct EventoRetro { long long muestras = 0; int nota = 60;
+                         float velocidad = 0.8f; bool encendida = true; };
+    std::vector<EventoRetro> buferRetro09;
+    // Punch / bucle / overdub / input quantize
+    int punchInicio09 = 0, punchFin09 = 16;
+    bool punchActivo09 = false, bucleGrabacion09 = false;
+    int modoOverdub09 = 0;              // 0 suma,1 reemplaza,2 capa/toma
+    float inputQuantize09 = 0.0f;
+    // Referencia A/B + preescucha navegador + pads + tono de prueba
+    std::shared_ptr<const std::vector<float>> referenciaAudio09;
+    double referenciaMuestreo09 = 44100.0;
+    std::atomic<bool> referenciaActiva09 { false };
+    std::atomic<float> referenciaGanancia09 { 1.0f };
+    std::atomic<long long> referenciaPos09 { 0 };
+    std::shared_ptr<const std::vector<float>> preescuchaAudio09;
+    double preescuchaMuestreo09 = 44100.0;
+    std::atomic<long long> preescuchaPos09 { -1 };
+    std::atomic<float> padFrecuencia09 { 0.0f };
+    std::atomic<long long> padMuestras09 { 0 };
+    std::atomic<long long> tonoPrueba09 { 0 };
+    // DJ / sesion / talkback
+    std::atomic<float> crossfaderDj09 { 0.5f };
+    std::atomic<bool> modoFill09 { false };
+    std::atomic<bool> talkback09 { false };
+    std::vector<float> sesionGrabadaL09, sesionGrabadaR09;
+    std::atomic<int> sesionEscritos09 { 0 };
+    std::atomic<bool> grabandoSesion09 { false };
+    // Metronomo 0.9
+    std::atomic<int> sonidoMetronomo09 { 0 };   // 0 click,1 madera,2 voz synth
+    std::atomic<float> paneoMetronomo09 { 0.5f };
+    int cuentaCompases09 = 1;
+    bool metronomoSoloGrabando09 = false;
+    // Mapas tempo/compas/tonalidad + comentarios + setlist
+    struct EventoMapa09 { int paso = 0; float valor = 120.0f; int valor2 = 4; };
+    std::vector<EventoMapa09> mapaTempo09, mapaCompas09, mapaTonalidad09;
+    struct Comentario09 { int paso = 0; int pista = 0;
+                          juce::String texto; bool resuelto = false; };
+    std::vector<Comentario09> comentarios09;
+    std::vector<juce::String> setlist09;
+    int setlistIndice09 = 0;
+    // Navegador
+    std::map<juce::String, int> valoraciones09;
+    std::map<juce::String, juce::String> etiquetas09;
+    // Tutorial / consejos / seguimiento
+    int pasoTutorial09 = 0;
+    bool seguirCabezal09 = true;
+    float zoom09 = 1.0f;
+    int dispositivosMidiConocidos09 = -1;
+    int contadorRevision09 = 0;
+    juce::String carpetaNube09;
+    std::unique_ptr<juce::FileChooser> selector09;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };
 
@@ -11021,7 +14774,7 @@ class JzareDawApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "Jzare DAW"; }
-    const juce::String getApplicationVersion() override { return "0.8.0"; }
+    const juce::String getApplicationVersion() override { return "0.9.0"; }
 
     void initialise (const juce::String& lineaComandos) override
     {

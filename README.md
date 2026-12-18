@@ -61,80 +61,112 @@ Temas detallados incluidos (ver `docs/TEMAS.md`):
 
 ## Estado
 
-Versión 0.8.0. Novedades de esta versión (según la investigación
-en `docs/INVESTIGACION-0.8.md`):
+Versión 0.9.0. Novedades de esta versión (según la investigación
+en `docs/INVESTIGACION-0.9.md`, todo lo implementable sin
+excepción en esta etapa):
 
-- Formato de proyecto versionado v3 con migración desde v1/v2,
-  escritura atómica (temporal + renombrar), autosave con rotación
-  de 5 copias en `autosave/`, journal append-only con hash SHA-256
-  por guardado y marca de sesión para detectar cierre inesperado
-  y recuperar la copia rotada más reciente válida.
-- Render en dos pasadas sobre la foto inmutable del proyecto:
-  PDC (compensación de latencia) por pista según la latencia
-  declarada de su cadena nativa, con retardo también en la ruta
-  de retornos, y sidechain real: una pista puede escuchar a otra
-  como key y el compresor/ducking se alinea en el detector.
-- Generadores y transformaciones MIDI ampliados: ritmo
-  euclidiano, melodía con semilla reproducible, probabilidad por
-  nota sembrada, inversiones/spread, además de humanizar, ajustar
-  a escala, acordes, progresión, strum, ornamentos, stutter y
-  dividir/unir notas.
-- Marcadores, letra, secciones (arranger con rotación de bloques)
-  y pista de acordes manual con chord follow: las notas se
-  cuantizan al acorde vigente en cada paso. Tira visual de
-  marcadores sobre el arreglo y navegación siguiente/anterior.
-- Medidores LUFS BS.1770 (K-weighting, bloques de 400 ms, gates
-  absoluto y relativo; momentáneo e integrado) y true-peak con
-  detector interpolado 4x en el master, más limitador true-peak
-  con lookahead de 128 muestras y techo -1 dBTP.
-- MPE por pista: grabación de notas desde teclado MIDI real con
-  canal por nota y expresión (presión/CC74) sobre la última nota;
-  MIDI Learn genérico (volumen de pista, master, tempo) y
-  superficie de control tipo MCU (faders por pitch bend,
-  mute/solo y transporte con feedback).
-- Lanzamiento de clips con cuantización por pista, micro-fades
-  en los límites y follow actions (siguiente, anterior, repetir,
-  parar, aleatorio) por compases.
-- Automatización aplicada al audio (volumen y envíos de la pista
-  seleccionada, curvas suaves por muestra) y modulación en vivo:
-  LFO, envelope follower (sidechain) y macro.
-- Comping por tomas: cada pasada de grabación crea una toma,
-  swipe por mitades para mezclar tomas por paso y aplanado del
-  comp a un clip. Las tomas se guardan como WAV junto al proyecto.
-- Warp offline con caché por hash: repitch, WSOLA propio
-  (estirar sin cambiar el tono) y slicing por transitorios.
-- Freeze reutilizando el render offline con hash de dependencias
-  (detecta freeze obsoleto) y descongelar sin perder las notas.
-- Groove pool: extracción de groove desde el clip/notas de una
-  pista (mediana por paso) y aplicación al render.
-- Detección de tempo global por autocorrelación de la envolvente
-  de onsets con prior centrado en 120 BPM y candidatos x2/2.
-- Mastering asistido offline sin nube: análisis LUFS/true-peak,
-  EQ correctiva suave, ganancia hacia -14 LUFS con techo
-  -1 dBTP y exportación `*_master.wav`.
-- Espectrograma de la pista seleccionada (FFT propia) y
-  atenuación espectral offline por banda (STFT overlap-add, no
-  destructivo).
-- Audio a MIDI monofónico (YIN + segmentación) y de batería
-  (onsets clasificados por banda: bombo/caja/charles).
-- Autotune en vivo: detección YIN, cuantización a escala con
-  retune según cantidad y resíntesis granular tipo TD-PSOLA que
-  preserva formantes; latencia declarada al PDC.
-- Escaneo de plugins en proceso hijo desechable (este mismo
-  ejecutable con bandera): un plugin que truene al escanear no
-  tumba el DAW.
-- Vídeo de referencia vía FFmpeg externo si está instalado:
-  miniatura en el master y audio extraído a la pista; sin FFmpeg
-  se guarda la referencia y se avisa, sin fallar.
+- Registro único de comandos (50 comandos) que alimenta la
+  paleta buscable Ctrl+K, el menú contextual con clic derecho,
+  los menús superiores, el editor de atajos personalizados y el
+  tutorial. Panel Info inferior que describe el control bajo el
+  ratón, tooltips en los controles y guía de estado vacío.
+- Pantalla de inicio en la primera vez y desde Archivo:
+  recientes con localización si se movieron, plantillas
+  (Vacío, Voz y pista, Beat, Guitarra, Podcast), guardar
+  plantilla propia, asistente de primera vez (idioma, modo,
+  prueba de audio, detección MIDI, plantilla), consejo del día,
+  novedades/changelog en la app y comprobación manual de
+  actualizaciones (sin servidor configurado todavía: se avisa,
+  no se finge).
+- Indicador Guardado / Sin guardar con hora, historial de
+  deshacer visible con acciones y hora, y UI de versiones:
+  autoguardados rotados y archivos `_vNN` abiertos como copia
+  sin sobrescribir el actual.
+- Captura retrospectiva MIDI: el DAW escucha siempre las notas
+  (anillo de 4096 eventos) y Ctrl+Shift+C recupera lo tocado sin
+  grabar como notas en la pista, con longitud en compases.
+- Bounce y consolidar pista a clip usando el mismo render
+  offline que la exportación; punch in/out por pasos con
+  recorte al finalizar, bucle de grabación como tomas para
+  comping, overdub suma/reemplaza/capa e input quantize con
+  microtiming residual guardado en la nota.
+- MIDI FX por pista en vivo e imprimibles a clip: arpegio,
+  acorde, strum y eco. Probabilidad, ratchet (1-8), condiciones
+  por paso y por nota (1ST, A:B, PRE, NEI aproximado, FILL),
+  euclidiano, polirritmia por longitud propia de patrón,
+  swing y microtiming por pista, todo guardado en el proyecto
+  (formato v4, compatible con v1-v3).
+- Suite nativa ampliada: reverb de convolución con IR
+  procedural propia (sala sintética con reflexiones tempranas,
+  preparada fuera del callback, latencia declarada al PDC),
+  de-esser, EQ dinámica, compresor multibanda de 3 bandas,
+  transitorios (ataque/cola), mid/side con graves en mono y
+  ampli/pantalla Jzare (previo, saturación asimétrica x2,
+  pantalla). Cadena vocal y plantillas inteligentes de un toque.
+- Referencia A/B igualada en LUFS aproximado (Ctrl+R): carga
+  una canción, la iguala hacia -14 LUFS y alterna mezcla/
+  referencia antes del master sin entrar en la exportación.
+- Exportación por lote con presets LUFS (streaming -14,
+  podcast -16, TV -23), dither TPDF y nombres con fecha.
+  WAV; MP3 no se codifica sin codificador externo.
+- Modo DJ: decks A/B con crossfader de igual potencia, cue PFL
+  por pista, modo FILL y grabación de la sesión (master) a WAV.
+- Confort de edición: clic derecho contextual, doble clic
+  (renombrar; Shift+doble clic marcador), zoom con Ctrl+rueda
+  y Z/Shift+Z, seguir cabezal (F), mini-mapa con marcadores,
+  agregar pista rápido (Ctrl+T) y arrastrar y soltar audio,
+  proyectos `.jzare` y SFZ sobre la ventana.
+- Latencia visible en la barra de estado y panel de búfer
+  rápido (64-1024) con ms estimados; autodetección MIDI con
+  aviso al conectar/desconectar.
+- Escala de interfaz 90-150%, texto grande, alto contraste
+  blanco/turquesa, idioma ES/EN (inglés beta en paneles nuevos)
+  y etiquetas de accesibilidad en transporte, pistas y
+  diálogos para lector de pantalla; objetivos grandes y
+  pulsación larga equivalente a clic derecho para táctil/lápiz.
+- Navegador de sonidos con preescucha en bus propio (no entra
+  en la mezcla), favoritos con estrellas, etiquetas y
+  colecciones inteligentes por búsqueda; insertar a la pista
+  desde el navegador. La preescucha en tempo/tonalidad del
+  proyecto es parcial (reproducción a su muestreo original).
+- CPU por pista medida en el render con atajo a congelar la
+  pista que más consume. Layouts Grabar/Editar/Mezclar/Letras
+  (Alt+1..4), paneles desacoplables (mezclador en segunda
+  pantalla, letras, navegador) con rescate multimonitor.
+- Metrónomo completo: sonidos click/madera/voz sintetizada
+  1-2-3-4, cuenta de entrada 0/1/2 compases, paneo cue y
+  solo al grabar; nunca entra en la mezcla exportada.
+- Afinador YIN con nota, Hz y cents + tono de referencia;
+  letras/teleprompter desde marcadores; 8 macros por pista
+  (volumen y envíos); pads de actuación en escala; slicing
+  por transitorios a pasos/teclas; multisample con zonas e
+  importación SFZ básica (sample/lokey/pitch_keycenter);
+  instrumentos por pista: clásico, wavetable, FM, cuerda
+  pulsada tipo Karplus-Strong, caja de ritmos por pad con
+  choke por paso y sampler/multisample por zona más cercana.
+- Mapas de tempo, compás y tonalidad por paso aplicados en
+  reproducción (las pistas que siguen la tonalidad se
+  transponen). Setlist/modo directo con siguiente canción.
+  Modo podcast: plantilla de voz, recorte de silencios largos,
+  capítulos desde marcadores y lote -16 LUFS. Talkback con
+  dim de la mezcla y niveles cue por pista. Insert de
+  hardware/reamping con ping estimado por búfer.
+- Tutorial interactivo "Tu primera canción en 5 pasos" con
+  acciones reales y confirmación solo en acciones destructivas
+  heredadas; foco/scroll consistentes con la barra de
+  desplazamiento de laptop.
 
-Pendiente conocido (honesto): separación de stems no incluida
-(requiere modelo externo grande; no se simula), multicore por
-ramas no incluido (el render sigue monohilo con foto inmutable),
-el plugin VST3 sigue siendo un solo insert global además de la
-suite nativa, el clip grabado se repite en bucle sobre el patrón
-de 16 pasos en vez de vivir en una región de arreglo con
-inicio/fin propios, y la automatización se aplica a la pista
-seleccionada (volumen/envíos), no a todos los parámetros.
+Parcial u honesto (no se finge): editor de tono por notas es
+prototipo (análisis YIN a notas + warp/PSOLA del clip, no
+edición nota a nota completa); colaboración en tiempo real no
+incluida (sí comentarios anclados guardados en el proyecto y
+detección de carpeta sincronizada OneDrive/Drive/Dropbox);
+lector de pantalla completo no incluido (etiquetas y roles en
+transporte/pistas/diálogos); cue PFL y talkback salen por la
+salida principal si la interfaz no tiene salidas extra;
+actualizaciones sin servidor (comprobación manual local);
+separación de stems sigue fuera (modelo externo grande) y el
+render sigue monohilo con foto inmutable.
 
 ## Compilar
 
