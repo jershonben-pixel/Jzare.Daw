@@ -28,10 +28,11 @@ web y PC. Incluye los dos plugins VST3 de la casa:
 - Pistas de audio y MIDI: agregar, duplicar, borrar; grabación eligiendo
   entrada y canal, monitoreo, punch-in, overdub y tomas.
 - Entrada de teclado MIDI externo con selección de dispositivo y canal.
-- Mezclador: faders, paneo, mute, solo, medidores, inserts, envíos/retornos,
-  buses y master.
-- Efectos nativos en todos los modos: ecualizador, compresor (con sidechain),
-  limitador, puerta de ruido, reverb, delay, chorus, saturación y filtro.
+- Mezclador: faders, paneo, mute, solo, inserts nativos, envíos a
+  retornos A Reverb / B Delay con nivel y paneo, y master.
+- Suite nativa en todos los modos (4 ranuras por pista): afinador,
+  compresor óptico, compresor digital, EQ, delay, reverb, chorus,
+  saturación, limitador, puerta de ruido y filtro, procesando en vivo.
 - Instrumentos nativos: sintetizador, sampler y caja de ritmos.
 - Automatización de volumen, paneo y parámetros de efectos.
 - Edición de audio: cortar, recortar, fundidos, warp (estirar sin cambiar el
@@ -60,30 +61,60 @@ Temas detallados incluidos (ver `docs/TEMAS.md`):
 
 ## Estado
 
-Versión 0.6.0. Novedades de esta versión:
+Versión 0.7.0. Novedades de esta versión:
 
-- Reproducción real de patrones y notas del piano roll (antes solo sonaba
-  el metrónomo): la interfaz publica una foto del proyecto y el hilo de
-  audio la renderiza sin tocar las pistas vivas.
-- Limitador de seguridad en el master (después del plugin VST3) y
-  protección contra muestras no finitas.
-- Abrir proyectos `.jzare` (Archivo o Ctrl+O), exportar la mezcla
-  completa a WAV y stems con el sonido real de cada pista.
-- El autoguardado se recupera al abrir el DAW; guardar versión ya no
-  sobrescribe versiones anteriores tras reiniciar.
-- Cuenta de entrada real de un compás al grabar, duplicar pista
-  (Ctrl+D) y atajos: Espacio reproducir/parar, Ctrl+S guardar,
-  Ctrl+O abrir, Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z deshacer/rehacer.
-- Guardado completo del proyecto (tempo, master, metrónomo, tema,
-  automatización y todos los campos de pista) con valores validados
-  al cargar.
-- Correcciones de seguridad: plugin VST3 re-preparado al cambiar
-  muestreo/bloque, cargas asíncronas sin punteros colgantes y
-  deshacer que ya no registra el estado después del cambio.
+- Iconos vectoriales dibujados en toda la interfaz: ya no aparecen
+  signos de interrogación por glifos ausentes. Los botones son
+  símbolos puros (con su significado en el tooltip), excepto los
+  menús Archivo, Insertar y Opciones, que conservan texto.
+  Transporte estilo referencia: triángulo de reproducir, cuadrado
+  de parar y círculo rojo de grabar.
+- Distribución principal ordenada tipo Cakewalk en todos los modos:
+  menú arriba, transporte, inspector a la izquierda, cabeceras de
+  pista con botones funcionales (M, S, armar, monitor, fase y
+  grupo) junto a la línea de tiempo, carpeta a la derecha y
+  consola/automatización abajo. El modo Sesión conserva su
+  cuadrícula con lanzador de escenas y canales verticales con
+  paneo y envíos A/B; el modo Patrones conserva su rack de pasos,
+  playlist y mezclador con ranuras de inserción 1-4. Todo con los
+  colores y la identidad Jzare.
+- Grabación de audio real: se abren las entradas, las pistas
+  armadas capturan en clips (hasta 2 minutos por pista) con cuenta
+  de entrada, monitoreo de baja latencia, onda real del clip en
+  el arreglo y reproducción del clip en el proyecto. Los clips se
+  guardan como WAV junto al proyecto y se recuperan al abrir.
+- Suite nativa de efectos incluida al instalar (sin binarios de
+  terceros), 4 ranuras por pista con editor propio, procesando en
+  vivo y en la exportación: Afinador Jzare (corrección a escala
+  para notas y desplazamiento de tono del clip), compresor
+  óptico, compresor digital, EQ, delay sincronizado, reverb,
+  chorus, saturación, limitador, puerta de ruido y filtro.
+- Envíos y retornos tipo Ableton: cada pista envía a los canales
+  de retorno A Reverb y B Delay (pre/post fader), con nivel y
+  paneo propios en la franja de retornos del mezclador.
+- Importar audio WAV/MP3/FLAC a la pista seleccionada (botón,
+  Archivo o Insertar) y exportar mezcla/stems WAV. Botón para
+  mostrar u ocultar las ondas de audio de los clips.
+- Temas decorados en detalle: Bosque con troncos, hojas y
+  luciérnagas; Océano con olas, burbujas, peces, una ballena y
+  algas; Estudio realista como un cuarto de estudio con paneles,
+  ventana con cortinas, monitores y una consola analógica con
+  perillas, faders y tornillos que al hacer clic abre la ventana
+  de mezcla (en la segunda pantalla si se detecta una; se puede
+  ajustar, achicar y cerrar). Atardecer, Neón, Dorado,
+  Minimalista, Turquesa y Negro arena también tienen su detalle.
+  La ventana del mezclador sigue el tema actual y lleva el
+  crédito "principito" en el pie.
+- Adaptable a PC de escritorio y laptop: ventana redimensionable
+  con límites, barras de desplazamiento donde el contenido no
+  cabe y paneles que se estrechan sin esconder controles.
 
-Pendiente conocido: la grabación de audio/MIDI todavía no captura
-señal (el dispositivo se abre sin entradas) y el plugin VST3 es un
-solo insert global; son la siguiente etapa.
+Pendiente conocido: la grabación MIDI de teclado externo todavía
+no captura notas (la de audio sí), el plugin VST3 sigue siendo un
+solo insert global además de la suite nativa, la automatización
+todavía no se aplica al audio y el clip grabado se repite en
+bucle sobre el patrón de 16 pasos en vez de vivir en una región
+de arreglo con inicio/fin propios.
 
 ## Compilar
 
