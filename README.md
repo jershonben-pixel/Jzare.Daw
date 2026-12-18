@@ -61,7 +61,7 @@ Temas detallados incluidos (ver `docs/TEMAS.md`):
 
 ## Estado
 
-Versión 0.9.0. Novedades de esta versión (según la investigación
+Versión 0.9.1 (auditoría de grabación: clip ya no suena antes de su inicio ni deriva, punch en su sitio, entradas 1-8 reales, sidecars únicos atómicos guardados al terminar la toma, undo de tomas, monitoreo parado, aviso de clipping, compensación de latencia, MIDI con octava/duración/pedal/quantize correcto, retrospectiva con ventana y duración, hotplug MIDI, botones Grabar/Audio/MIDI sincronizados con modos separados, freeze real, sesión tras el limitador). Pendiente honesto: bucle de grabación por vueltas (hoy captura continua), estéreo In1/2 (grabación mono), editor de tono nota a nota, colaboración en tiempo real. Base 0.9.0: Novedades de esta versión (según la investigación
 en `docs/INVESTIGACION-0.9.md`, todo lo implementable sin
 excepción en esta etapa):
 

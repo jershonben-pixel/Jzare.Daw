@@ -85,6 +85,8 @@ struct NotaMidi
     int condicion = 0;          // 0 siempre,1 1ST,2 A:B,3 PRE,4 NEI,5 FILL
     int condA = 1, condB = 2;
     float microtiming = 0.0f;   // desplazamiento en fraccion de paso
+    int notaMidi = -1;          // 0.9.1 nota real 0..127 (-1 = legado)
+    int canalMidi = 0;          // canal de origen (MPE)
 };
 
 // Suite nativa Jzare: efectos incluidos al instalar, sin binarios
@@ -173,6 +175,7 @@ struct TomaAudio
     double muestreo = 44100.0;
     long long inicio = 0;
     juce::String nombre;
+    juce::String archivo;       // sidecar unico de la toma
 };
 struct Pista
 {
@@ -210,6 +213,7 @@ struct Pista
     std::vector<float> picosGrabados;   // picos para dibujar la onda
     double muestreoGrabado = 44100.0;
     long long inicioGrabado = 0;        // posicion de transporte al grabar
+    juce::String archivoClip;           // sidecar unico del clip
     std::array<float, 16> probabilidadPatron {};
     float tonoClip = 0.0f;              // semitonos del clip (warp/tono)
     bool congelada = false;
@@ -946,7 +950,8 @@ inline double yinFrecuencia (const float* datos, int muestras, double muestreo)
     const int tauMin = juce::jmax (2, (int) (muestreo / 1200.0));
     if (tauMax <= tauMin + 2)
         return 0.0;
-    std::vector<double> diferencia ((size_t) tauMax + 1, 0.0);
+    thread_local std::vector<double> diferencia;
+    diferencia.assign ((size_t) tauMax + 1, 0.0);
     const int ventana = muestras - tauMax;
     double energia = 0.0;
     for (int i = 0; i < ventana; ++i)
@@ -963,7 +968,8 @@ inline double yinFrecuencia (const float* datos, int muestras, double muestreo)
         }
         diferencia[(size_t) tau] = suma;
     }
-    std::vector<double> normalizada ((size_t) tauMax + 1, 1.0);
+    thread_local std::vector<double> normalizada;
+    normalizada.assign ((size_t) tauMax + 1, 1.0);
     double acumulado = 0.0;
     for (int tau = 1; tau <= tauMax; ++tau)
     {
@@ -2128,8 +2134,19 @@ public:
         recuperarAutoguardado();
         publicarEstadoAudio();
         grabKeyboardFocus();
-        dispositivos.initialiseWithDefaultDevices (2, 2); // entradas para grabar
+        dispositivos.initialiseWithDefaultDevices (2, 2);
+        // 0.9.1: habilitar TODAS las entradas del dispositivo (la UI
+        // ofrece Entrada 1-8; antes solo existian 2 y se grababa otra).
+        if (auto* dispositivo = dispositivos.getCurrentAudioDevice())
+        {
+            auto config = dispositivos.getAudioDeviceSetup();
+            config.inputChannels.setRange (0,
+                dispositivo->getInputChannelNames().size(), true);
+            config.useDefaultInputChannels = false;
+            dispositivos.setAudioDeviceSetup (config, true);
+        }
         dispositivos.addAudioCallback (this);
+        iniciarEntradasMidi();   // retrospectiva escuchando desde el inicio
         startTimerHz (30);
         // Si hay un segundo monitor, el mezclador se pone ahi en automatico.
         juce::Component::SafePointer<MainComponent> seguro (this);
@@ -3263,6 +3280,12 @@ private:
         botonAgregarPista.setTooltip ("Agregar una pista (hasta 16)");
         botonAgregarPista.onClick = [this]
         {
+            if (grabando.load())
+            {
+                mensaje = "Deten la grabacion antes de agregar pistas";
+                repaint();
+                return;
+            }
             if (pistas.size() < 16)
             {
                 registrarHistorial();
@@ -3281,6 +3304,12 @@ private:
         botonEliminarPista.setTooltip ("Eliminar la pista seleccionada (minimo 4)");
         botonEliminarPista.onClick = [this]
         {
+            if (grabando.load())
+            {
+                mensaje = "Deten la grabacion antes de eliminar pistas";
+                repaint();
+                return;
+            }
             if (pistas.size() > 4
                 && juce::isPositiveAndBelow (pistaSeleccionada, (int) pistas.size()))
             {
@@ -3407,10 +3436,11 @@ private:
             }
             else
             {
+                modoGrabacion = 0;
                 actualizarGrabando (botonGrabar.getToggleState());
                 if (grabando)
                     tocando = true;
-                mensaje = grabando ? "Cuenta de entrada de un compas..."
+                mensaje = grabando ? "Grabando audio y MIDI..."
                                    : "Grabacion detenida";
             }
             repaint();
@@ -3426,12 +3456,10 @@ private:
         {
             if (botonGrabarAudio.getToggleState())
                 if (auto* pista = pistaActual())
-                {
-                    pista->armada = true;
-                    pista->monitoreo = true;
-                }
+                    pista->armada = true;   // monitoreo: lo elige el usuario
+            modoGrabacion = 1;
             actualizarGrabando (botonGrabarAudio.getToggleState());
-            mensaje = grabando ? "Cuenta de entrada de un compas..."
+            mensaje = grabando ? "Grabando audio..."
                                : "Grabacion detenida: clip en la pista";
             repaint();
         };
@@ -3444,9 +3472,22 @@ private:
         botonGrabarMidi.setClickingTogglesState (true);
         botonGrabarMidi.onClick = [this]
         {
+            if (botonGrabarMidi.getToggleState())
+            {
+                iniciarEntradasMidi();
+                const bool algunaArmada = std::any_of (
+                    pistas.begin(), pistas.end(),
+                    [] (const Pista& pista) { return pista.armada; });
+                if (! algunaArmada)
+                    if (auto* pista = pistaActual())
+                        pista->armada = true;
+                if (juce::MidiInput::getAvailableDevices().isEmpty())
+                    mensaje = "Aviso: no hay teclado MIDI conectado";
+            }
+            modoGrabacion = 2;
             actualizarGrabando (botonGrabarMidi.getToggleState());
-            mensaje = grabando ? "Cuenta de entrada de un compas..."
-                               : "Grabacion detenida";
+            if (grabando)
+                mensaje = "Grabando MIDI en la pista armada...";
             repaint();
         };
         addAndMakeVisible (botonGrabarMidi);
@@ -4953,7 +4994,7 @@ private:
         raiz->setProperty ("paneoMetronomo09", paneoMetronomo09.load());
         raiz->setProperty ("cuentaCompases09", cuentaCompases09);
         raiz->setProperty ("metronomoSoloGrabando09",
-                           metronomoSoloGrabando09);
+                           metronomoSoloGrabando09.load());
         raiz->setProperty ("crossfaderDj09", crossfaderDj09.load());
         raiz->setProperty ("seguirCabezal09", seguirCabezal09);
         auto guardarMapa = [&raiz] (const char* nombre,
@@ -5056,6 +5097,8 @@ private:
                 n->setProperty ("condA", nota.condA);
                 n->setProperty ("condB", nota.condB);
                 n->setProperty ("microtiming", nota.microtiming);
+                n->setProperty ("notaMidi", nota.notaMidi);
+                n->setProperty ("canalMidi", nota.canalMidi);
                 notas.add (juce::var (n));
             }
             juce::Array<juce::var> efectos;
@@ -5071,8 +5114,9 @@ private:
             obj->setProperty ("efectos", efectos);
             obj->setProperty ("audioGrabadoArchivo",
                 pista.audioGrabado != nullptr
-                    ? "clip-" + juce::File::createLegalFileName (pista.nombre)
-                          + ".wav"
+                    ? (pista.archivoClip.isNotEmpty() ? pista.archivoClip
+                        : "clip-" + juce::File::createLegalFileName (pista.nombre)
+                              + ".wav")
                     : juce::String());
             obj->setProperty ("muestreoGrabado", pista.muestreoGrabado);
             obj->setProperty ("inicioGrabado", (juce::int64) pista.inicioGrabado);
@@ -5098,8 +5142,10 @@ private:
             {
                 auto* toma = new juce::DynamicObject();
                 toma->setProperty ("archivo",
-                    "toma-" + juce::File::createLegalFileName (pista.nombre)
-                        + "-" + juce::String ((int) t + 1) + ".wav");
+                    pista.tomas[t].archivo.isNotEmpty()
+                        ? pista.tomas[t].archivo
+                        : "toma-" + juce::File::createLegalFileName (pista.nombre)
+                              + "-" + juce::String ((int) t + 1) + ".wav");
                 toma->setProperty ("muestreo", pista.tomas[t].muestreo);
                 toma->setProperty ("inicio",
                                    (juce::int64) pista.tomas[t].inicio);
@@ -5138,6 +5184,13 @@ private:
 
     void aplicarEstadoJson (const juce::String& texto)
     {
+        if (grabando.load())
+        {
+            mensaje = "Deten la grabacion antes de cargar otro proyecto";
+            repaint();
+            return;
+        }
+        archivosFaltantesCarga = 0;
         auto raiz = juce::JSON::parse (texto);
         // Migracion de formato: v1/v2 se leen con valores por defecto
         // y el shim 0.6 de efecto suelto; v3 agrega marcadores, tomas,
@@ -5220,6 +5273,8 @@ private:
             (int) raiz.getProperty ("punchInicio09", 0));
         punchFin09 = juce::jlimit (1, 16,
             (int) raiz.getProperty ("punchFin09", 16));
+        if (punchFin09 <= punchInicio09)
+            punchFin09 = punchInicio09 + 1;
         punchActivo09 = (bool) raiz.getProperty ("punchActivo09", false);
         bucleGrabacion09 = (bool) raiz.getProperty ("bucleGrabacion09", false);
         modoOverdub09 = juce::jlimit (0, 2,
@@ -5371,8 +5426,12 @@ private:
                         (int) n.getProperty ("condA", 1));
                     notaCargada.condB = juce::jlimit (1, 16,
                         (int) n.getProperty ("condB", 2));
-                    notaCargada.microtiming = juce::jlimit (-0.5f, 0.5f,
+                    notaCargada.microtiming = juce::jlimit (-0.5f, 0.99f,
                         (float) n.getProperty ("microtiming", 0.0));
+                    notaCargada.notaMidi = juce::jlimit (-1, 127,
+                        (int) n.getProperty ("notaMidi", -1));
+                    notaCargada.canalMidi = juce::jlimit (0, 16,
+                        (int) n.getProperty ("canalMidi", 0));
                     pista.notas.push_back (notaCargada);
                 }
             if (const auto* efectos = item.getProperty ("efectos", juce::var()).getArray())
@@ -5427,35 +5486,54 @@ private:
                 for (int i = 0; i < juce::jmin (16, comp->size()); ++i)
                     pista.compToma[(size_t) i] = juce::jlimit (-1, 31,
                         (int) (*comp)[i]);
-            if (const auto* listaTomas = item.getProperty ("tomas",
-                                                           juce::var()).getArray())
-                for (const auto& itemToma : *listaTomas)
-                {
-                    TomaAudio toma;
-                    toma.muestreo = juce::jlimit (8000.0, 192000.0,
-                        (double) itemToma.getProperty ("muestreo", 44100.0));
-                    toma.inicio = (long long) (juce::int64)
-                        itemToma.getProperty ("inicio", (juce::int64) 0);
-                    toma.nombre = itemToma.getProperty (
-                        "nombre", "Toma").toString();
-                    const auto archivoToma = itemToma.getProperty (
-                        "archivo", "").toString();
-                    if (archivoToma.isNotEmpty())
+            {
+                std::vector<int> remapeoTomas;
+                if (const auto* listaTomas = item.getProperty ("tomas",
+                                                               juce::var()).getArray())
+                    for (const auto& itemToma : *listaTomas)
                     {
-                        Pista temporal;
-                        cargarClipGrabado (temporal,
-                            carpetaJzare().getChildFile (archivoToma));
-                        toma.audio = temporal.audioGrabado;
-                        toma.picos = temporal.picosGrabados;
+                        TomaAudio toma;
+                        toma.muestreo = juce::jlimit (8000.0, 192000.0,
+                            (double) itemToma.getProperty ("muestreo", 44100.0));
+                        toma.inicio = (long long) (juce::int64)
+                            itemToma.getProperty ("inicio", (juce::int64) 0);
+                        toma.nombre = itemToma.getProperty (
+                            "nombre", "Toma").toString();
+                        toma.archivo = itemToma.getProperty (
+                            "archivo", "").toString();
+                        if (toma.archivo.isNotEmpty())
+                        {
+                            Pista temporal;
+                            cargarClipGrabado (temporal,
+                                carpetaJzare().getChildFile (toma.archivo));
+                            toma.audio = temporal.audioGrabado;
+                            toma.picos = temporal.picosGrabados;
+                            if (temporal.audioGrabado != nullptr)
+                                toma.muestreo = temporal.muestreoGrabado;
+                        }
+                        if (toma.audio != nullptr)
+                        {
+                            remapeoTomas.push_back ((int) pista.tomas.size());
+                            pista.tomas.push_back (toma);
+                        }
+                        else
+                            remapeoTomas.push_back (-1);
                     }
-                    if (toma.audio != nullptr)
-                        pista.tomas.push_back (toma);
-                }
+                // El comp apunta a indices guardados: remapear si
+                // alguna toma faltaba en disco.
+                for (auto& indiceComp : pista.compToma)
+                    indiceComp = indiceComp >= 0
+                                     && indiceComp < (int) remapeoTomas.size()
+                        ? remapeoTomas[(size_t) indiceComp] : -1;
+            }
             const auto archivoClip = item.getProperty (
                 "audioGrabadoArchivo", "").toString();
             if (archivoClip.isNotEmpty())
+            {
+                pista.archivoClip = archivoClip;
                 cargarClipGrabado (pista,
                                    carpetaJzare().getChildFile (archivoClip));
+            }
             pista.swingPista = juce::jlimit (0.0f, 1.0f,
                 (float) item.getProperty ("swingPista", 0.0));
             pista.microtiming = juce::jlimit (-0.5f, 0.5f,
@@ -5494,6 +5572,9 @@ private:
         }
         pistaSeleccionada = juce::jlimit (0, (int) pistas.size() - 1, pistaSeleccionada);
         clipSeleccionado = { -1, -1 };
+        if (archivosFaltantesCarga > 0)
+            mensaje = "Aviso: faltan " + juce::String (archivosFaltantesCarga)
+                    + " archivo(s) de audio grabado en Documentos/JzareDAW";
         aplicarTema();
         publicarEstadoAudio();
         resized();
@@ -5697,7 +5778,7 @@ private:
         {
             const auto& pista = pistas[i];
             PistaAudio salida;
-            for (int paso = 0; paso < 16; ++paso)
+            for (int paso = 0; paso < 16 && ! pista.congelada; ++paso)
                 if (pista.patron[(size_t) paso])
                     salida.patron |= (juce::uint32) (1u << paso);
             salida.volumen = pista.volumen;
@@ -5710,7 +5791,8 @@ private:
             salida.envioReverb = pista.envioReverb;
             salida.envioDelay = pista.envioDelay;
             salida.envioPreFader = pista.envioPreFader;
-            salida.efectos = pista.efectos;
+            salida.efectos = pista.congelada
+                ? std::array<EfectoNativo, 4> {} : pista.efectos;
             salida.probabilidadPatron = pista.probabilidadPatron;
             salida.tonoClip = pista.tonoClip;
             salida.audioGrabado = pista.audioGrabado;
@@ -5752,6 +5834,8 @@ private:
             salida.frecuenciaBase = (float) (55.0 * std::pow (2.0, semitonos / 12.0));
             for (const auto& nota : pista.notas)
             {
+                if (pista.congelada)
+                    break;   // freeze: solo suena el clip congelado
                 NotaAudio n;
                 n.paso = juce::jlimit (0, 15, nota.paso);
                 n.duracion = juce::jlimit (1, 16, nota.duracion);
@@ -5761,9 +5845,11 @@ private:
                 n.condicion = juce::jlimit (0, 5, nota.condicion);
                 n.condA = juce::jlimit (1, 16, nota.condA);
                 n.condB = juce::jlimit (1, 16, nota.condB);
-                n.microtiming = juce::jlimit (-0.5f, 0.5f,
+                n.microtiming = juce::jlimit (-0.5f, 0.99f,
                                              nota.microtiming);
-                int semitono = 11 - juce::jlimit (0, 11, nota.tono);
+                int semitono = nota.notaMidi >= 0
+                    ? juce::jlimit (0, 127, nota.notaMidi) - 60
+                    : 11 - juce::jlimit (0, 11, nota.tono);
                 if (afinadorActivo)
                 {
                     const int escalaMayor[] = { 0, 2, 4, 5, 7, 9, 11, 12 };
@@ -5880,8 +5966,19 @@ private:
         return estado;
     }
 
+    // 0.9.1: espera breve a que el callback termine antes de tocar
+    // estructuras que el callback usa (DSP, buferes de captura/sesion).
+    void esperarCallback()
+    {
+        const auto limite = juce::Time::getMillisecondCounter() + 100;
+        while (callbackActivo.load()
+               && juce::Time::getMillisecondCounter() < limite)
+            juce::Thread::sleep (1);
+    }
+
     void publicarEstadoAudio()
     {
+        esperarCallback();
         estadoDsp.asegurar (pistas.size(),
                             (double) juce::jmax (8000.0f, muestreoActual.load()));
         auto nuevo = std::make_shared<const EstadoAudio> (construirEstadoAudio());
@@ -6207,24 +6304,35 @@ private:
                             clipActivo = (int) (azar (bloques * 31) * 6.0f) % 6;
                     }
                     const bool clipSuena = pista.clips[(size_t)
-                        juce::jlimit (0, 5, clipActivo)]
-                        || fuenteClip == clip;
+                        juce::jlimit (0, 5, clipActivo)];
                     if (fuenteClip != nullptr && clipSuena
-                        && pista.followAccion != 4)
+                        && pista.followAccion != 4
+                        && pos >= (double) inicioFuente)
                     {
-                        const double avance = (pos - (double) inicioFuente)
+                        // 0.9.1: silencio antes del inicio y bucle por
+                        // ciclo de 16 pasos (sin deriva ni cola previa).
+                        const double ciclo = porPaso * 16.0;
+                        const double enCiclo = ciclo > 0.0
+                            ? std::fmod (pos - (double) inicioFuente, ciclo)
+                            : 0.0;
+                        const double avance = enCiclo
                             * (muestreoFuente / muestreo) * relacionTono
                             * std::pow (2.0, (double) pista.tonoClip / 12.0);
                         const long long largo =
                             (long long) fuenteClip->size();
-                        long long indiceClip = (long long) std::floor (avance)
-                                               % largo;
-                        if (indiceClip < 0)
-                            indiceClip += largo;
+                        const long long indiceClip =
+                            (long long) std::floor (avance);
+                        if (indiceClip < 0 || indiceClip >= largo)
+                        {
+                            senal *= signo;
+                            tmpL[i] = senal * gananciaL;
+                            tmpR[i] = senal * gananciaR;
+                            continue;
+                        }
                         const double fraccion = avance - std::floor (avance);
                         const float a = (*fuenteClip)[(size_t) indiceClip];
                         const float b = (*fuenteClip)[(size_t)
-                            ((indiceClip + 1) % largo)];
+                            juce::jmin (largo - 1, indiceClip + 1)];
                         // Micro-fade en limites de cuantizacion.
                         const long long pasoCuantizado =
                             pasoTotal % cuantizacion;
@@ -6412,20 +6520,46 @@ private:
     static bool escribirWav (const juce::File& archivo,
                              const juce::AudioBuffer<float>& bufer, double muestreo)
     {
-        archivo.deleteFile();
-        std::unique_ptr<juce::FileOutputStream> salida (archivo.createOutputStream());
-        if (salida == nullptr)
-            return false;
-        juce::WavAudioFormat formato;
-        std::unique_ptr<juce::AudioFormatWriter> escritor (
-            formato.createWriterFor (salida.release(), muestreo, 2, 16, {}, 0));
-        if (escritor == nullptr)
-            return false;
-        return escritor->writeFromAudioSampleBuffer (bufer, 0, bufer.getNumSamples());
+        // 0.9.1 atomico: temporal + renombrar; un fallo no destruye
+        // el archivo anterior. Canales segun el bufer (mono real).
+        archivo.getParentDirectory().createDirectory();
+        juce::TemporaryFile temporal (archivo);
+        {
+            std::unique_ptr<juce::FileOutputStream> salida (
+                temporal.getFile().createOutputStream());
+            if (salida == nullptr)
+                return false;
+            juce::WavAudioFormat formato;
+            std::unique_ptr<juce::AudioFormatWriter> escritor (
+                formato.createWriterFor (salida.release(), muestreo,
+                    juce::jlimit (1, 2, bufer.getNumChannels()), 16, {}, 0));
+            if (escritor == nullptr)
+                return false;
+            if (! escritor->writeFromAudioSampleBuffer (
+                      bufer, 0, bufer.getNumSamples()))
+                return false;
+            escritor.reset();   // cierra y vacia antes de renombrar
+        }
+        return temporal.overwriteTargetFileWithTemporary();
+    }
+
+    static juce::String nombreUnicoGrabacion (const juce::String& prefijo,
+                                              const juce::String& pista)
+    {
+        return prefijo + "-" + juce::File::createLegalFileName (pista)
+             + "-" + juce::Time::getCurrentTime()
+                         .formatted ("%Y%m%d-%H%M%S")
+             + "-" + juce::Uuid().toString().substring (0, 8) + ".wav";
     }
 
     void duplicarPista()
     {
+        if (grabando.load())
+        {
+            mensaje = "Deten la grabacion antes de duplicar pistas";
+            repaint();
+            return;
+        }
         if (! juce::isPositiveAndBelow (pistaSeleccionada, (int) pistas.size()))
             return;
         if (pistas.size() >= 16)
@@ -6565,50 +6699,50 @@ private:
 
     void guardarTomasGrabadas()
     {
-        for (const auto& pista : pistas)
+        for (auto& pista : pistas)
             for (size_t t = 0; t < pista.tomas.size(); ++t)
             {
-                const auto& toma = pista.tomas[t];
+                auto& toma = pista.tomas[t];
                 if (toma.audio == nullptr || toma.audio->empty())
                     continue;
+                if (toma.archivo.isEmpty())
+                    toma.archivo = nombreUnicoGrabacion ("toma", pista.nombre);
                 juce::AudioBuffer<float> bufer (
-                    2, (int) toma.audio->size());
-                for (int i = 0; i < bufer.getNumSamples(); ++i)
-                {
-                    const float valor = (*toma.audio)[(size_t) i];
-                    bufer.setSample (0, i, valor);
-                    bufer.setSample (1, i, valor);
-                }
-                escribirWav (carpetaJzare().getChildFile (
-                    "toma-" + juce::File::createLegalFileName (pista.nombre)
-                    + "-" + juce::String ((int) t + 1) + ".wav"),
-                    bufer, toma.muestreo);
+                    1, (int) toma.audio->size());
+                bufer.copyFrom (0, 0, toma.audio->data(),
+                                (int) toma.audio->size());
+                if (! escribirWav (carpetaJzare().getChildFile (toma.archivo),
+                                   bufer, toma.muestreo))
+                    mensaje = "Aviso: no se pudo guardar una toma en disco";
             }
     }
 
     void guardarClipsGrabados()
     {
         guardarTomasGrabadas();
-        for (const auto& pista : pistas)
+        for (auto& pista : pistas)
         {
             if (pista.audioGrabado == nullptr || pista.audioGrabado->empty())
                 continue;
-            juce::AudioBuffer<float> bufer (2,
+            if (pista.archivoClip.isEmpty())
+                pista.archivoClip = nombreUnicoGrabacion ("clip", pista.nombre);
+            juce::AudioBuffer<float> bufer (1,
                 (int) pista.audioGrabado->size());
             bufer.copyFrom (0, 0, pista.audioGrabado->data(),
                             (int) pista.audioGrabado->size());
-            bufer.copyFrom (1, 0, pista.audioGrabado->data(),
-                            (int) pista.audioGrabado->size());
-            escribirWav (carpetaJzare().getChildFile (
-                "clip-" + juce::File::createLegalFileName (pista.nombre)
-                + ".wav"), bufer, pista.muestreoGrabado);
+            if (! escribirWav (carpetaJzare().getChildFile (pista.archivoClip),
+                               bufer, pista.muestreoGrabado))
+                mensaje = "Aviso: no se pudo guardar un clip en disco";
         }
     }
 
     void cargarClipGrabado (Pista& pista, const juce::File& archivo)
     {
         if (! archivo.existsAsFile())
+        {
+            ++archivosFaltantesCarga;
             return;
+        }
         juce::AudioFormatManager formatos;
         formatos.registerBasicFormats();
         std::unique_ptr<juce::AudioFormatReader> lector (
@@ -6616,7 +6750,8 @@ private:
         if (lector == nullptr || lector->lengthInSamples <= 0)
             return;
         const int muestras = (int) juce::jmin<juce::int64> (
-            lector->lengthInSamples, 48000 * 120);
+            lector->lengthInSamples,
+            (juce::int64) (lector->sampleRate * 180.0));
         juce::AudioBuffer<float> bufer (juce::jmax (1, (int) lector->numChannels),
                                         muestras);
         lector->read (&bufer, 0, muestras, 0, true, true);
@@ -7450,19 +7585,55 @@ private:
     // MPE + MIDI Learn + MCU sobre entradas MIDI reales.
     void iniciarEntradasMidi()
     {
-        if (! entradasMidi.empty())
-            return;
-        for (const auto& dispositivo :
-                 juce::MidiInput::getAvailableDevices())
+        // 0.9.1 reconcilia por identificador: abre los nuevos y
+        // cierra los desconectados (antes un teclado reconectado
+        // quedaba muerto hasta reiniciar la app).
+        const auto disponibles = juce::MidiInput::getAvailableDevices();
+        std::vector<juce::String> ids;
+        for (const auto& dispositivo : disponibles)
         {
-            auto entrada = juce::MidiInput::openDevice (
-                dispositivo.identifier, this);
-            if (entrada != nullptr)
+            ids.push_back (dispositivo.identifier);
+            if (entradasMidiPorId.count (dispositivo.identifier) == 0)
             {
-                entrada->start();
-                entradasMidi.push_back (std::move (entrada));
+                auto entrada = juce::MidiInput::openDevice (
+                    dispositivo.identifier, this);
+                if (entrada != nullptr)
+                {
+                    entrada->start();
+                    entradasMidiPorId[dispositivo.identifier]
+                        = std::move (entrada);
+                }
             }
         }
+        for (auto it = entradasMidiPorId.begin();
+             it != entradasMidiPorId.end();)
+        {
+            if (std::find (ids.begin(), ids.end(), it->first) == ids.end())
+            {
+                it->second->stop();
+                it = entradasMidiPorId.erase (it);
+                cerrarNotasMidiActivas();
+            }
+            else
+                ++it;
+        }
+    }
+
+    void cerrarNotasMidiActivas()
+    {
+        for (const auto& activa : notasActivasMidi)
+            if (activa.pista >= 0 && activa.pista < (int) pistas.size()
+                && activa.indice < pistas[(size_t) activa.pista].notas.size())
+            {
+                auto& nota = pistas[(size_t) activa.pista]
+                                 .notas[activa.indice];
+                const double ahora = (double) muestrasTocadas.load()
+                                   / muestrasPorPaso();
+                nota.duracion = juce::jlimit (1, 16,
+                    (int) std::round (ahora - activa.inicioPasos));
+            }
+        notasActivasMidi.clear();
+        pedalSustain.fill (false);
     }
 
     void mpeAlternar()
@@ -7548,8 +7719,10 @@ private:
 
     void procesarMidiEntrante (const juce::MidiMessage& mensajeMidi)
     {
-        // 0.9.0 captura retrospectiva: siempre escuchando notas.
-        if (mensajeMidi.isNoteOn() || mensajeMidi.isNoteOff())
+        // 0.9.0 captura retrospectiva: siempre escuchando notas
+        // (no durante la grabacion en vivo ni desde la superficie MCU).
+        if ((mensajeMidi.isNoteOn() || mensajeMidi.isNoteOff())
+            && ! grabando.load() && ! mcuActivo)
         {
             EventoRetro evento;
             evento.muestras = muestrasTocadas.load();
@@ -7562,6 +7735,39 @@ private:
             if (buferRetro09.size() > 4096)
                 buferRetro09.erase (buferRetro09.begin(),
                                     buferRetro09.begin() + 512);
+        }
+        if (mensajeMidi.isController()
+            && mensajeMidi.getControllerNumber() == 64)
+        {
+            const int canal = juce::jlimit (1, 16, mensajeMidi.getChannel());
+            pedalSustain[(size_t) canal]
+                = mensajeMidi.getControllerValue() >= 64;
+            if (! pedalSustain[(size_t) canal])
+                for (auto it = notasActivasMidi.begin();
+                     it != notasActivasMidi.end();)
+                {
+                    if (it->canal == canal && it->esperandoPedal)
+                    {
+                        if (it->pista >= 0
+                            && it->pista < (int) pistas.size()
+                            && it->indice
+                                   < pistas[(size_t) it->pista].notas.size())
+                        {
+                            auto& nota = pistas[(size_t) it->pista]
+                                             .notas[it->indice];
+                            const double ahora =
+                                (double) muestrasTocadas.load()
+                                / muestrasPorPaso();
+                            nota.duracion = juce::jlimit (1, 16,
+                                (int) std::round (ahora - it->inicioPasos));
+                        }
+                        it = notasActivasMidi.erase (it);
+                    }
+                    else
+                        ++it;
+                }
+            publicarEstadoAudio();
+            return;
         }
         if (mensajeMidi.isController() && midiLearnActivo)
         {
@@ -7639,27 +7845,30 @@ private:
             repaint();
             return;
         }
-        // Grabacion de notas (MPE: canal por nota, bend/presion/CC74
-        // ajustan velocidad y tono de la nota grabada).
-        if (grabando.load() && mensajeMidi.isNoteOn())
+        // 0.9.1 grabacion MIDI: pista(s) armada(s), octava real,
+        // duracion por Note Off/pedal, quantize al paso mas cercano,
+        // sin grabar durante la cuenta ni en modo solo-audio.
+        const bool grabaMidi = grabando.load() && modoGrabacion != 1
+                            && muestrasCuentaEntrada.load() <= 0;
+        if (grabaMidi && mensajeMidi.isNoteOn())
         {
-            auto* pista = pistaActual();
-            if (pista == nullptr)
-                return;
+            const double exacto = (double) muestrasTocadas.load()
+                                / muestrasPorPaso();
+            const double ajustado = exacto
+                + (std::round (exacto) - exacto)
+                      * (double) juce::jlimit (0.0f, 1.0f, inputQuantize09);
             NotaMidi nota;
-            nota.paso = pasoActual();
+            nota.paso = (int) (std::floor (ajustado)) % 16;
+            if (nota.paso < 0)
+                nota.paso += 16;
+            nota.microtiming = (float) (ajustado - std::floor (ajustado));
             nota.tono = juce::jlimit (0, 11,
                 11 - (mensajeMidi.getNoteNumber() % 12));
+            nota.notaMidi = mensajeMidi.getNoteNumber();
+            nota.canalMidi = mensajeMidi.getChannel();
             nota.duracion = 1;
             nota.velocidad = mensajeMidi.getFloatVelocity();
             nota.probabilidad = 1.0f;
-            {
-                const double exacto = (double) muestrasTocadas.load()
-                                      / muestrasPorPaso();
-                const double desfase = exacto - std::round (exacto);
-                nota.microtiming = juce::jlimit (-0.5f, 0.5f,
-                    (float) (desfase * (1.0 - inputQuantize09)));
-            }
             if (punchActivo09
                 && (nota.paso < punchInicio09
                     || nota.paso >= punchFin09))
@@ -7668,29 +7877,105 @@ private:
                 repaint();
                 return;
             }
-            pista->notas.push_back (nota);
-            mensaje = pista->mpe
-                ? "Nota MPE grabada (canal "
-                  + juce::String (mensajeMidi.getChannel()) + ")"
-                : "Nota MIDI grabada en " + pista->nombre;
+            // Overdub reemplaza: primera nota de cada pasada limpia.
+            const long long pasada = (long long) (exacto / 16.0);
+            if (pasada != pasadaMidiActual)
+            {
+                pasadaMidiActual = pasada;
+                reemplazoMidiHecho = false;
+            }
+            int grabadasEn = 0;
+            for (size_t i = 0; i < pistas.size(); ++i)
+            {
+                if (! pistas[i].armada)
+                    continue;
+                if (modoOverdub09 == 1 && ! reemplazoMidiHecho)
+                    pistas[i].notas.clear();
+                // Suma sin duplicados identicos en la misma pasada.
+                bool duplicada = false;
+                for (const auto& existente : pistas[i].notas)
+                    if (existente.paso == nota.paso
+                        && existente.notaMidi == nota.notaMidi
+                        && std::abs (existente.microtiming
+                                     - nota.microtiming) < 0.05f)
+                        duplicada = true;
+                if (! duplicada)
+                {
+                    pistas[i].notas.push_back (nota);
+                    NotaActivaMidi activa;
+                    activa.canal = mensajeMidi.getChannel();
+                    activa.nota = mensajeMidi.getNoteNumber();
+                    activa.inicioPasos = exacto;
+                    activa.pista = (int) i;
+                    activa.indice = pistas[i].notas.size() - 1;
+                    notasActivasMidi.push_back (activa);
+                    ++grabadasEn;
+                }
+            }
+            reemplazoMidiHecho = true;
+            if (grabadasEn == 0)
+                mensaje = "Arma una pista (circulo rojo) para grabar MIDI";
+            else
+                mensaje = "Nota MIDI grabada";
             publicarEstadoAudio();
             repaint();
         }
-        else if (mensajeMidi.isChannelPressure()
-                 || (mensajeMidi.isController()
-                     && mensajeMidi.getControllerNumber() == 74)
-                 || mensajeMidi.isPitchWheel())
+        else if (mensajeMidi.isNoteOff()
+                 || (mensajeMidi.isNoteOn()
+                     && mensajeMidi.getVelocity() == 0))
         {
-            auto* pista = pistaActual();
-            if (pista != nullptr && pista->mpe && ! pista->notas.empty())
+            const int canal = juce::jlimit (1, 16, mensajeMidi.getChannel());
+            for (auto it = notasActivasMidi.begin();
+                 it != notasActivasMidi.end();)
             {
-                auto& nota = pista->notas.back();
-                if (mensajeMidi.isChannelPressure())
-                    nota.velocidad = juce::jlimit (0.1f, 1.0f,
-                        mensajeMidi.getChannelPressureValue() / 127.0f);
-                mensaje = "Expresion MPE por nota actualizada";
-                repaint();
+                if (it->canal == canal
+                    && it->nota == mensajeMidi.getNoteNumber())
+                {
+                    if (pedalSustain[(size_t) canal])
+                    {
+                        it->esperandoPedal = true;
+                        ++it;
+                        continue;
+                    }
+                    if (it->pista >= 0 && it->pista < (int) pistas.size()
+                        && it->indice
+                               < pistas[(size_t) it->pista].notas.size())
+                    {
+                        auto& nota = pistas[(size_t) it->pista]
+                                         .notas[it->indice];
+                        const double ahora =
+                            (double) muestrasTocadas.load()
+                            / muestrasPorPaso();
+                        nota.duracion = juce::jlimit (1, 16,
+                            (int) std::round (ahora - it->inicioPasos));
+                    }
+                    it = notasActivasMidi.erase (it);
+                }
+                else
+                    ++it;
             }
+            publicarEstadoAudio();
+        }
+        else if (grabando.load()
+                 && (mensajeMidi.isChannelPressure()
+                     || (mensajeMidi.isController()
+                         && mensajeMidi.getControllerNumber() == 74)
+                     || mensajeMidi.isPitchWheel()))
+        {
+            // Expresion solo sobre la nota activa de ese canal.
+            for (const auto& activa : notasActivasMidi)
+                if (activa.canal == mensajeMidi.getChannel()
+                    && activa.pista >= 0
+                    && activa.pista < (int) pistas.size()
+                    && activa.indice
+                           < pistas[(size_t) activa.pista].notas.size()
+                    && mensajeMidi.isChannelPressure())
+                    pistas[(size_t) activa.pista]
+                        .notas[activa.indice].velocidad =
+                        juce::jlimit (0.1f, 1.0f,
+                            mensajeMidi.getChannelPressureValue() / 127.0f);
+            publicarEstadoAudio();
+            repaint();
         }
     }
 
@@ -8171,15 +8456,21 @@ private:
     {
         if (auto* pista = pistaActual())
         {
-            const float fuerza = (float) sliderFuerzaCuantizar.getValue();
+            registrarHistorial();
+            const float fuerza = juce::jlimit (0.0f, 1.0f,
+                (float) sliderFuerzaCuantizar.getValue());
             for (auto& nota : pista->notas)
             {
-                const float destino = (float) juce::roundToInt (nota.paso / 2.0f) * 2.0f;
-                nota.paso = juce::roundToInt (nota.paso
-                                              + (destino - nota.paso) * fuerza);
+                const double posicion = nota.paso + nota.microtiming;
+                const double ajustada = posicion
+                    + (std::round (posicion) - posicion) * fuerza;
+                nota.paso = ((int) std::floor (ajustada) % 16 + 16) % 16;
+                nota.microtiming = (float) (ajustada
+                                            - std::floor (ajustada));
             }
             mensaje = "Cuantizado al " + juce::String ((int) (fuerza * 100.0f))
                       + "% (natural)";
+            publicarEstadoAudio();
             repaint();
         }
     }
@@ -11398,15 +11689,24 @@ private:
     // Reloj de grabacion: empieza en 0:00, se detiene y reinicia al parar.
     void prepararCapturas()
     {
+        esperarCallback();
+        capturaLlena = false;
+        picoEntrada = 0.0f;
         const double muestreo = (double) juce::jmax (8000.0f,
                                                      muestreoActual.load());
         const int capacidad = (int) (muestreo * 120.0); // 2 minutos por pista
-        for (size_t i = 0; i < pistas.size() && i < capturas.size(); ++i)
+        // Compensacion de latencia ida y vuelta del dispositivo.
+        long long latencia = 0;
+        if (auto* dispositivo = dispositivos.getCurrentAudioDevice())
+            latencia = (long long) dispositivo->getInputLatencyInSamples()
+                     + (long long) dispositivo->getOutputLatencyInSamples();
+        for (size_t i = 0; i < capturas.size(); ++i)
         {
             auto& captura = capturas[i];
             captura.activa = false;
             captura.escritos = 0;
-            if (! pistas[i].armada)
+            if (i >= pistas.size() || ! pistas[i].armada
+                || modoGrabacion == 2)
                 continue;
             captura.datos.assign ((size_t) capacidad, 0.0f);
             captura.canalEntrada = juce::jlimit (0, 15, pistas[i].entrada);
@@ -11415,15 +11715,24 @@ private:
             // posicion actual + muestras de cuenta.
             const int pasosCompas = juce::jmax (1, compasNumerador.load())
                                   * 16 / juce::jmax (1, compasDenominador.load());
-            captura.inicioTransporte = muestrasTocadas.load()
+            captura.inicioTransporte = juce::jmax (0LL,
+                muestrasTocadas.load()
                 + (long long) (muestrasPorPaso() * pasosCompas
-                                * juce::jmax (0, cuentaCompases09));
+                                * juce::jmax (0, cuentaCompases09))
+                - latencia);
             captura.activa = true;
         }
     }
 
     void finalizarCapturas()
     {
+        esperarCallback();
+        bool alguna = false;
+        for (const auto& captura : capturas)
+            if (captura.activa.load() && captura.escritos.load() >= 1024)
+                alguna = true;
+        if (alguna)
+            registrarHistorial();   // undo de la toma
         int grabadas = 0;
         for (size_t i = 0; i < pistas.size() && i < capturas.size(); ++i)
         {
@@ -11452,42 +11761,60 @@ private:
                     desdeClip + (int) ((punchFin09 - punchInicio09)
                                        * porPaso));
                 if (hastaClip - desdeClip < 1024)
-                {
-                    desdeClip = 0;
-                    hastaClip = escritos;
-                }
+                    continue;   // punch fuera de la toma: no se crea clip
             }
             auto clip = std::make_shared<std::vector<float>> (
                 captura.datos.begin() + desdeClip,
                 captura.datos.begin() + hastaClip);
+            const long long inicioClip = captura.inicioTransporte + desdeClip;
             if (modoOverdub09 == 0
                 && pistas[i].audioGrabado != nullptr
                 && ! bucleGrabacion09)
             {
-                // Overdub suma: mezcla con el clip anterior alineado.
+                // Overdub suma alineado por posicion de transporte,
+                // conservando la cola del clip anterior.
                 const auto& anterior = *pistas[i].audioGrabado;
-                for (size_t m = 0; m < clip->size()
-                                   && m < anterior.size(); ++m)
-                    (*clip)[m] = juce::jlimit (-1.0f, 1.0f,
-                        (*clip)[m] + anterior[m] * 0.8f);
+                const long long desfase = inicioClip
+                                        - pistas[i].inicioGrabado;
+                const size_t largoTotal = (size_t) juce::jmax (
+                    (long long) clip->size(),
+                    desfase + (long long) anterior.size());
+                auto mezcla = std::make_shared<std::vector<float>> (
+                    largoTotal, 0.0f);
+                for (size_t m = 0; m < anterior.size(); ++m)
+                    if (desfase + (long long) m >= 0)
+                        (*mezcla)[(size_t) (desfase + (long long) m)]
+                            += anterior[m] * 0.8f;
+                for (size_t m = 0; m < clip->size(); ++m)
+                    (*mezcla)[m] = juce::jlimit (-1.0f, 1.0f,
+                        (*mezcla)[m] + (*clip)[m]);
+                clip = mezcla;
             }
-            // Normalizar suave si el clip quedo muy bajo.
+            // Subida suave solo si quedo bajo, maximo +12 dB (antes
+            // podia multiplicar el ruido de sala por ~850).
             float pico = 0.0f;
             for (float v : *clip)
                 pico = juce::jmax (pico, std::abs (v));
-            if (pico > 0.001f && pico < 0.5f)
+            if (pico > 0.02f && pico < 0.5f)
+            {
+                const float ganancia = juce::jmin (4.0f, 0.85f / pico);
                 for (auto& v : *clip)
-                    v *= 0.85f / pico;
+                    v *= ganancia;
+            }
             pistas[i].audioGrabado = clip;
+            pistas[i].archivoClip = nombreUnicoGrabacion ("clip",
+                                                          pistas[i].nombre);
             pistas[i].muestreoGrabado = captura.muestreo;
-            pistas[i].inicioGrabado = captura.inicioTransporte;
+            pistas[i].inicioGrabado = inicioClip;
             // 0.8.0 comping: cada pasada es una toma nueva y pasa a
             // ser el comp completo (swipe para mezclar tomas).
             {
                 TomaAudio toma;
                 toma.audio = clip;
                 toma.muestreo = captura.muestreo;
-                toma.inicio = captura.inicioTransporte;
+                toma.inicio = inicioClip;
+                toma.archivo = nombreUnicoGrabacion ("toma",
+                                                     pistas[i].nombre);
                 toma.nombre = "Toma "
                     + juce::String ((int) pistas[i].tomas.size() + 1);
                 pistas[i].tomas.push_back (toma);
@@ -11514,6 +11841,7 @@ private:
         }
         if (grabadas > 0)
         {
+            guardarClipsGrabados();   // la toma queda en disco ya
             mensaje = juce::String (grabadas)
                     + " pista(s) grabadas: el clip suena en el proyecto";
             publicarEstadoAudio();
@@ -11525,6 +11853,24 @@ private:
     {
         if (activo && ! grabando.load())
         {
+            if (modoGrabacion != 2)
+            {
+                auto* dispositivo = dispositivos.getCurrentAudioDevice();
+                if (dispositivo == nullptr
+                    || dispositivo->getInputChannelNames().isEmpty())
+                {
+                    mensaje = "No hay entrada de audio: revisa tu microfono o interfaz";
+                    botonGrabar.setToggleState (false, juce::dontSendNotification);
+                    botonGrabarAudio.setToggleState (false, juce::dontSendNotification);
+                    botonGrabarMidi.setToggleState (false, juce::dontSendNotification);
+                    repaint();
+                    return;
+                }
+            }
+            if (modoGrabacion != 1)
+                registrarHistorial();   // undo de la toma MIDI
+            pasadaMidiActual = -1;
+            reemplazoMidiHecho = false;
             prepararCapturas();
             inicioGrabacionMs = juce::Time::getMillisecondCounter();
             // Cuenta de entrada real: un compas de metronomo antes de
@@ -11537,8 +11883,17 @@ private:
             tocando = true;
         }
         grabando = activo;
+        botonGrabar.setToggleState (activo && modoGrabacion == 0,
+                                    juce::dontSendNotification);
+        botonGrabarAudio.setToggleState (activo && modoGrabacion == 1,
+                                         juce::dontSendNotification);
+        botonGrabarMidi.setToggleState (activo && modoGrabacion == 2,
+                                        juce::dontSendNotification);
         if (! activo)
         {
+            cerrarNotasMidiActivas();
+            if (enCuentaEntrada)
+                tocando = false;   // cancelar la cuenta para el transporte
             inicioGrabacionMs = 0;
             muestrasCuentaEntrada = 0;
             enCuentaEntrada = false;
@@ -11576,6 +11931,43 @@ private:
 
     void timerCallback() override
     {
+        if (picoEntrada.load() >= 0.99f)
+        {
+            mensaje = "Clipping en la entrada: baja la ganancia del microfono";
+            picoEntrada = 0.0f;
+        }
+        if (capturaLlena.exchange (false))
+            mensaje = "Aviso: la toma llego a 2 minutos y dejo de capturar";
+        if (sesionLlena.exchange (false))
+            mensaje = "Aviso: sesion llena (10 min), toca Grabar sesion para exportar";
+        if (grabando.load())
+            for (size_t i = 0; i < pistas.size() && i < capturas.size(); ++i)
+                if (capturas[i].activa.load()
+                    && capturas[i].escritos.load() > 0)
+                {
+                    const int escritos = capturas[i].escritos.load();
+                    pistas[i].picosGrabados.assign (160, 0.0f);
+                    for (int b = 0; b < 160; ++b)
+                    {
+                        const int desde = escritos * b / 160;
+                        const int hasta = juce::jmax (desde + 1,
+                            escritos * (b + 1) / 160);
+                        float maximo = 0.0f;
+                        for (int m = desde; m < hasta && m < escritos; ++m)
+                            maximo = juce::jmax (maximo, std::abs (
+                                capturas[i].datos[(size_t) m]));
+                        pistas[i].picosGrabados[(size_t) b] = maximo;
+                    }
+                }
+        if (auto* pistaSel = pistaActual())
+        {
+            if (selectorEntrada.getSelectedId() != pistaSel->entrada + 1)
+                selectorEntrada.setSelectedId (pistaSel->entrada + 1,
+                                               juce::dontSendNotification);
+            if (botonMonitoreo.getToggleState() != pistaSel->monitoreo)
+                botonMonitoreo.setToggleState (pistaSel->monitoreo,
+                                               juce::dontSendNotification);
+        }
         if (finalizandoGrabacion && ! grabando.load())
         {
             finalizandoGrabacion = false;
@@ -11664,7 +12056,15 @@ private:
         }
     }
 
-    void audioDeviceStopped() override {}
+    void audioDeviceStopped() override
+    {
+        tocando = false;
+        grabandoSesion09 = false;
+        gananciaLimitador = 1.0f;
+        lineaLimitadorL.fill (0.0f);
+        lineaLimitadorR.fill (0.0f);
+        masterLp[0] = masterLp[1] = 0.0f;
+    }
 
     void audioDeviceIOCallbackWithContext (
         const float* const* entrada, int canalesEntrada,
@@ -11674,6 +12074,10 @@ private:
         juce::ScopedNoDenormals sinDenormales;
         if (salida == nullptr || canales <= 0 || muestras <= 0)
             return;
+        callbackActivo = true;
+        struct GuardiaCallback { std::atomic<bool>& bandera;
+            ~GuardiaCallback() { bandera = false; } };
+        GuardiaCallback guardia { callbackActivo };
         for (int c = 0; c < canales; ++c)
             if (salida[c] != nullptr)
                 juce::FloatVectorOperations::clear (salida[c], muestras);
@@ -11719,23 +12123,26 @@ private:
                                           crossfaderDj09.load(),
                                           modoFill09.load());
                     else
-                    {
-                        float temporal[4096];
-                        const int trozo = juce::jmin (muestras, 4096);
-                        juce::FloatVectorOperations::clear (temporal, trozo);
-                        float* destino = temporal;
-                        renderizarPistas (*ultimoEstadoAudio, estadoDsp,
-                                          retornos,
-                                          (double) posicion, muestreo, porPaso,
-                                          (double) tempo.load(),
-                                          destino, destino, trozo,
-                                          swing.load(),
-                                          ultimaModulacion.get(),
-                                          crossfaderDj09.load(),
-                                          modoFill09.load());
-                        for (int i = 0; i < trozo; ++i)
-                            salida[0][i] += temporal[i];
-                    }
+                        for (int base = 0; base < muestras; base += 4096)
+                        {
+                            float temporal[4096];
+                            const int trozo = juce::jmin (4096,
+                                                          muestras - base);
+                            juce::FloatVectorOperations::clear (temporal, trozo);
+                            float* destino = temporal;
+                            renderizarPistas (*ultimoEstadoAudio, estadoDsp,
+                                              retornos,
+                                              (double) (posicion + base),
+                                              muestreo, porPaso,
+                                              (double) tempo.load(),
+                                              destino, destino, trozo,
+                                              swing.load(),
+                                              ultimaModulacion.get(),
+                                              crossfaderDj09.load(),
+                                              modoFill09.load());
+                            for (int i = 0; i < trozo; ++i)
+                                salida[0][base + i] += temporal[i];
+                        }
                 }
             }
             // Grabacion real: captura de entradas en pistas armadas
@@ -11754,16 +12161,26 @@ private:
                         const int escritos = captura.escritos.load();
                         const int caben = juce::jmin (muestras,
                             (int) captura.datos.size() - escritos);
+                        float picoBloque = 0.0f;
                         for (int i = 0; i < caben; ++i)
-                            captura.datos[(size_t) (escritos + i)] =
-                                entrada[canal][i];
+                        {
+                            const float valor = entrada[canal][i];
+                            captura.datos[(size_t) (escritos + i)] = valor;
+                            picoBloque = juce::jmax (picoBloque,
+                                                     std::abs (valor));
+                        }
+                        if (picoBloque > picoEntrada.load())
+                            picoEntrada = picoBloque;
                         if (caben > 0)
                             captura.escritos = escritos + caben;
+                        if (caben < muestras)
+                            capturaLlena = true;
                     }
                 if (ultimoEstadoAudio != nullptr && canales >= 1)
                     for (const auto& pista : *ultimoEstadoAudio)
                     {
-                        if (! pista.monitoreo || ! pista.armada)
+                        if (! pista.monitoreo || ! pista.armada
+                            || ! pista.audible)
                             continue;
                         const int canal = juce::jmin (
                             juce::jmax (0, pista.entrada), canalesEntrada - 1);
@@ -11785,7 +12202,7 @@ private:
                     }
             }
             if ((metronomo.load()
-                    && (! metronomoSoloGrabando09 || grabando.load()))
+                    && (! metronomoSoloGrabando09.load() || grabando.load()))
                 || enCuenta)
             {
                 const int num = juce::jmax (1, compasNumerador.load());
@@ -11842,16 +12259,63 @@ private:
                 muestrasCuentaEntrada = juce::jmax (0LL, cuenta - muestras);
         }
 
-        // 0.9.0 referencia A/B: reemplaza la mezcla antes del master.
-        if (referenciaActiva09.load() && referenciaAudio09 != nullptr
+        // 0.9.1 monitoreo con transporte parado: comprobar nivel
+        // antes de grabar (antes era silencio total).
+        if (! enMarcha && entrada != nullptr && canalesEntrada > 0
             && canales >= 1)
         {
-            const auto& datos = *referenciaAudio09;
+            {
+                const juce::ScopedTryLock bloqueo (candadoEstado);
+                if (bloqueo.isLocked() && estadoAudio != nullptr)
+                    ultimoEstadoAudio = estadoAudio;
+            }
+            if (ultimoEstadoAudio != nullptr)
+                for (const auto& pista : *ultimoEstadoAudio)
+                {
+                    if (! pista.monitoreo || ! pista.armada
+                        || ! pista.audible)
+                        continue;
+                    const int canal = juce::jmin (
+                        juce::jmax (0, pista.entrada), canalesEntrada - 1);
+                    if (entrada[canal] == nullptr)
+                        continue;
+                    const double angulo = (double) juce::jlimit (
+                        0.0f, 1.0f, pista.panoramico)
+                        * juce::MathConstants<double>::pi / 2.0;
+                    const float gL = (float) std::cos (angulo)
+                                   * pista.volumen;
+                    const float gR = (float) std::sin (angulo)
+                                   * pista.volumen;
+                    float picoBloque = 0.0f;
+                    for (int i = 0; i < muestras; ++i)
+                    {
+                        salida[0][i] += entrada[canal][i] * gL;
+                        if (canales >= 2)
+                            salida[1][i] += entrada[canal][i] * gR;
+                        picoBloque = juce::jmax (picoBloque,
+                            std::abs (entrada[canal][i]));
+                    }
+                    if (picoBloque > picoEntrada.load())
+                        picoEntrada = picoBloque;
+                }
+        }
+
+        // 0.9.0 referencia A/B: reemplaza la mezcla antes del master.
+        std::shared_ptr<const AudioCompartido09> referencia;
+        {
+            const juce::ScopedTryLock bloqueo (candadoCompartido09);
+            if (bloqueo.isLocked())
+                referencia = referenciaAudio09;
+        }
+        if (referenciaActiva09.load() && referencia != nullptr
+            && canales >= 1)
+        {
+            const auto& datos = referencia->datos;
             const long long total = (long long) datos.size() / 2;
             if (total > 0)
             {
                 long long pos = referenciaPos09.load();
-                const double paso = referenciaMuestreo09 / muestreo;
+                const double paso = referencia->muestreo / muestreo;
                 const float gananciaRef = referenciaGanancia09.load();
                 for (int i = 0; i < muestras; ++i)
                 {
@@ -11868,13 +12332,19 @@ private:
             }
         }
         // 0.9.0 preescucha del navegador en bus propio.
-        if (preescuchaPos09.load() >= 0 && preescuchaAudio09 != nullptr
+        std::shared_ptr<const AudioCompartido09> preescucha;
+        {
+            const juce::ScopedTryLock bloqueo (candadoCompartido09);
+            if (bloqueo.isLocked())
+                preescucha = preescuchaAudio09;
+        }
+        if (preescuchaPos09.load() >= 0 && preescucha != nullptr
             && canales >= 1)
         {
-            const auto& datos = *preescuchaAudio09;
+            const auto& datos = preescucha->datos;
             const long long total = (long long) datos.size() / 2;
             long long pos = preescuchaPos09.load();
-            const double paso = preescuchaMuestreo09 / muestreo;
+            const double paso = preescucha->muestreo / muestreo;
             for (int i = 0; i < muestras; ++i)
             {
                 const long long indice =
@@ -11992,24 +12462,6 @@ private:
         nivelRMS = (float) std::sqrt (sumaCuadrados
                                       / (double) juce::jmax (1, muestras * canales));
 
-        // 0.9.0 grabar sesion: captura post-master preasignada.
-        if (grabandoSesion09.load() && canales >= 1
-            && ! sesionGrabadaL09.empty())
-        {
-            int escritos = sesionEscritos09.load();
-            const int caben = juce::jmin (muestras,
-                (int) sesionGrabadaL09.size() - escritos);
-            for (int i = 0; i < caben; ++i)
-            {
-                sesionGrabadaL09[(size_t) (escritos + i)] = salida[0][i];
-                sesionGrabadaR09[(size_t) (escritos + i)] =
-                    canales >= 2 ? salida[1][i] : salida[0][i];
-            }
-            sesionEscritos09 = escritos + caben;
-            if (caben < muestras)
-                grabandoSesion09 = false;
-        }
-
         // 0.8.0 limitador true-peak con lookahead (128 muestras) y
         // detector interpolado 4x, activo cuando el techo es -1 dB.
         if (canales >= 2 && masterTecho.load() < 0.95f)
@@ -12047,6 +12499,27 @@ private:
                 posLimitador = (posLimitador + 1) & 255;
                 salida[0][i] = juce::jlimit (-techo, techo, salidaL);
                 salida[1][i] = juce::jlimit (-techo, techo, salidaR);
+            }
+        }
+
+        // 0.9.0 grabar sesion: captura tras el limitador (lo que se oye).
+        if (grabandoSesion09.load() && canales >= 1
+            && ! sesionGrabadaL09.empty())
+        {
+            int escritos = sesionEscritos09.load();
+            const int caben = juce::jmin (muestras,
+                (int) sesionGrabadaL09.size() - escritos);
+            for (int i = 0; i < caben; ++i)
+            {
+                sesionGrabadaL09[(size_t) (escritos + i)] = salida[0][i];
+                sesionGrabadaR09[(size_t) (escritos + i)] =
+                    canales >= 2 ? salida[1][i] : salida[0][i];
+            }
+            sesionEscritos09 = escritos + caben;
+            if (caben < muestras)
+            {
+                grabandoSesion09 = false;
+                sesionLlena = true;
             }
         }
 
@@ -12095,6 +12568,10 @@ private:
                     lufsMomentaneo = (float) juce::jlimit (-70.0, 0.0, lufs);
                     if (numBloquesLufs < (int) bloquesLufs.size())
                         bloquesLufs[(size_t) numBloquesLufs++] = media;
+                    // Integrado con gates: recalcula cada 10 saltos
+                    // (antes O(n) con log10 en cada callback).
+                    if (numBloquesLufs % 10 != 0)
+                        continue;
                     // Integrado con gates absoluto y relativo.
                     double suma = 0.0;
                     int cuenta = 0;
@@ -12713,28 +13190,66 @@ private:
         }
         registrarHistorial();
         const double porPaso = muestrasPorPaso();
-        long long primera = buferRetro09.front().muestras;
+        // Solo la frase reciente (ultimos 8 compases) y origen
+        // alineado al compas; duracion desde el Note Off.
         long long ultima = buferRetro09.back().muestras;
-        // Longitud a potencia de dos compases (16/32/64 pasos)
+        const long long ventana = (long long) (porPaso * 16.0 * 8.0);
+        std::vector<EventoRetro> eventos;
+        for (const auto& evento : buferRetro09)
+            if (evento.muestras >= ultima - ventana
+                && evento.muestras <= ultima)
+                eventos.push_back (evento);
+        if (eventos.empty())
+            eventos = buferRetro09;
+        const long long primera = eventos.front().muestras;
+        const long long origen = (long long) (std::floor (
+            (double) primera / (porPaso * 16.0)) * porPaso * 16.0);
         const long long pasosTocados = juce::jmax (1LL,
-            (long long) ((ultima - primera) / porPaso) + 1);
+            (long long) ((ultima - origen) / porPaso) + 1);
         int longitud = 16;
         while (longitud < pasosTocados && longitud < 64)
             longitud *= 2;
+        // Destino: primera pista armada o la seleccionada.
+        Pista* destino = pista;
+        for (auto& candidata : pistas)
+            if (candidata.armada)
+            {
+                destino = &candidata;
+                break;
+            }
         int agregadas = 0;
-        for (const auto& evento : buferRetro09)
+        for (size_t e = 0; e < eventos.size(); ++e)
         {
+            const auto& evento = eventos[e];
             if (! evento.encendida)
                 continue;
+            const double exacto = (double) (evento.muestras - origen)
+                                / porPaso;
+            const double ajustado = exacto
+                + (std::round (exacto) - exacto)
+                      * (double) juce::jlimit (0.0f, 1.0f, inputQuantize09);
             NotaMidi nota;
-            nota.paso = (int) (((evento.muestras - primera) / porPaso)
-                               ) % 16;
+            nota.paso = (int) std::floor (ajustado) % 16;
+            if (nota.paso < 0)
+                nota.paso += 16;
+            nota.microtiming = (float) (ajustado - std::floor (ajustado));
             nota.tono = juce::jlimit (0, 11, 11 - (evento.nota % 12));
-            nota.duracion = 1;
+            nota.notaMidi = evento.nota;
             nota.velocidad = evento.velocidad;
-            pista->notas.push_back (nota);
+            nota.duracion = 1;
+            for (size_t f = e + 1; f < eventos.size(); ++f)
+                if (! eventos[f].encendida
+                    && eventos[f].nota == evento.nota)
+                {
+                    nota.duracion = juce::jlimit (1, 16, (int) std::round (
+                        (double) (eventos[f].muestras - evento.muestras)
+                        / porPaso));
+                    break;
+                }
+            destino->notas.push_back (nota);
             ++agregadas;
         }
+        pista = destino;
         buferRetro09.clear();
         publicarEstadoAudio();
         mensaje09 ("Capturado: " + juce::String (agregadas)
@@ -12818,9 +13333,9 @@ private:
                            "Grabar solo dentro de la zona",
                            [this] { punchActivo09 = ! punchActivo09; mostrarPunch09(); } });
         filas.push_back ({ "Mover inicio punch +1 paso", "",
-                           [this] { punchInicio09 = (punchInicio09 + 1) % 16; mostrarPunch09(); } });
+                           [this] { punchInicio09 = (punchInicio09 + 1) % 16; if (punchFin09 <= punchInicio09) punchFin09 = punchInicio09 + 1; mostrarPunch09(); } });
         filas.push_back ({ "Mover fin punch +1 paso", "",
-                           [this] { punchFin09 = punchFin09 % 16 + 1; mostrarPunch09(); } });
+                           [this] { punchFin09 = punchFin09 % 16 + 1; if (punchFin09 <= punchInicio09) punchInicio09 = punchFin09 - 1; mostrarPunch09(); } });
         filas.push_back ({ juce::String ("Bucle de grabacion ")
                                + (bucleGrabacion09 ? "activo" : "inactivo"),
                            "Cada vuelta crea una toma para comping",
@@ -13158,8 +13673,11 @@ private:
                 seguro->referenciaGanancia09 = (float) juce::jlimit (
                     0.05, 4.0, std::pow (10.0,
                                          (objetivo - lufsRef) / 20.0));
-                seguro->referenciaAudio09 = datos;
-                seguro->referenciaMuestreo09 = lector->sampleRate;
+                auto compartido = std::make_shared<AudioCompartido09>();
+                compartido->datos = *datos;
+                compartido->muestreo = lector->sampleRate;
+                const juce::ScopedLock bloqueo (seguro->candadoCompartido09);
+                seguro->referenciaAudio09 = compartido;
                 seguro->referenciaPos09 = 0;
                 seguro->referenciaActiva09 = true;
                 seguro->mensaje09 ("Referencia cargada e igualada a -14 LUFS: "
@@ -13272,9 +13790,10 @@ private:
 
     void alternarGrabarSesion09()
     {
-        if (grabandoSesion09.load())
+        if (grabandoSesion09.load() || sesionEscritos09.load() > 4410)
         {
             grabandoSesion09 = false;
+            esperarCallback();
             const int escritos = sesionEscritos09.load();
             if (escritos > 4410)
             {
@@ -13286,7 +13805,7 @@ private:
                 }
                 const auto archivo = carpetaJzare().getChildFile (
                     "sesion-dj-" + juce::Time::getCurrentTime()
-                                       .formatted ("%Y%m%d-%H%M") + ".wav");
+                                       .formatted ("%Y%m%d-%H%M%S") + ".wav");
                 mensaje09 (escribirWav (archivo, bufer,
                                         (double) muestreoActual.load())
                     ? "Sesion grabada: " + archivo.getFileName()
@@ -13296,6 +13815,8 @@ private:
                 mensaje09 ("Sesion demasiado corta, no se guardo");
             return;
         }
+        esperarCallback();
+        sesionLlena = false;
         const int capacidad = (int) (muestreoActual.load() * 60.0f * 10.0f);
         sesionGrabadaL09.assign ((size_t) capacidad, 0.0f);
         sesionGrabadaR09.assign ((size_t) capacidad, 0.0f);
@@ -13425,8 +13946,11 @@ private:
             (*datos)[(size_t) i * 2 + 1] = bufer.getNumChannels() > 1
                 ? bufer.getSample (1, i) : bufer.getSample (0, i);
         }
-        preescuchaAudio09 = datos;
-        preescuchaMuestreo09 = lector->sampleRate;
+        auto compartido = std::make_shared<AudioCompartido09>();
+        compartido->datos = *datos;
+        compartido->muestreo = lector->sampleRate;
+        const juce::ScopedLock bloqueo (candadoCompartido09);
+        preescuchaAudio09 = compartido;
         preescuchaPos09 = 0;
         mensaje09 ("Preescuchando " + archivo.getFileName()
                    + " (bus propio, no entra a la mezcla)");
@@ -13668,12 +14192,12 @@ private:
                                mostrarMetronomo09();
                            } });
         filas.push_back ({ juce::String ("Solo al grabar: ")
-                               + (metronomoSoloGrabando09 ? "si" : "no"),
+                               + (metronomoSoloGrabando09.load() ? "si" : "no"),
                            "",
                            [this]
                            {
                                metronomoSoloGrabando09 =
-                                   ! metronomoSoloGrabando09;
+                                   ! metronomoSoloGrabando09.load();
                                mostrarMetronomo09();
                            } });
         filas.push_back ({ "Compas y subdivision (ajustes clasicos)", "",
@@ -14461,7 +14985,7 @@ private:
     bool portapapelesDesactivado = false;
     juce::String portapapelesNombre;
     bool hayPortapapeles = false;
-    juce::String mensaje = "Jzare DAW 0.9.0 - listo";
+    juce::String mensaje = "Jzare DAW 0.9.1 - listo";
     std::vector<Pista> pistas;
 
     std::atomic<bool> tocando { false };
@@ -14518,7 +15042,6 @@ private:
     float gananciaLimitador = 1.0f;
     // MPE / MIDI Learn / MCU
     juce::MPEInstrument instrumentoMpe;
-    std::vector<std::unique_ptr<juce::MidiInput>> entradasMidi;
     bool midiLearnActivo = false;
     int midiLearnDestino = -1;   // 0 volumen pista, 1 master, 2 tempo
     std::array<int, 3> midiLearnCc { -1, -1, -1 };
@@ -14546,6 +15069,21 @@ private:
     };
     std::array<CapturaPista, 16> capturas;
     bool finalizandoGrabacion = false;
+    // 0.9.1 auditoria de grabacion
+    int modoGrabacion = 0;              // 0 ambos, 1 solo audio, 2 solo MIDI
+    std::atomic<bool> callbackActivo { false };
+    std::atomic<float> picoEntrada { 0.0f };
+    std::atomic<bool> capturaLlena { false };
+    std::atomic<bool> sesionLlena { false };
+    int archivosFaltantesCarga = 0;
+    std::map<juce::String, std::unique_ptr<juce::MidiInput>> entradasMidiPorId;
+    struct NotaActivaMidi { int canal = 1; int nota = 60;
+                            double inicioPasos = 0.0; int pista = -1;
+                            size_t indice = 0; bool esperandoPedal = false; };
+    std::vector<NotaActivaMidi> notasActivasMidi;
+    std::array<bool, 17> pedalSustain {};
+    long long pasadaMidiActual = -1;
+    bool reemplazoMidiHecho = false;
 
     int arrastrandoPunto = -1;
 
@@ -14671,13 +15209,14 @@ private:
     int modoOverdub09 = 0;              // 0 suma,1 reemplaza,2 capa/toma
     float inputQuantize09 = 0.0f;
     // Referencia A/B + preescucha navegador + pads + tono de prueba
-    std::shared_ptr<const std::vector<float>> referenciaAudio09;
-    double referenciaMuestreo09 = 44100.0;
+    struct AudioCompartido09 { std::vector<float> datos;
+                               double muestreo = 44100.0; };
+    std::shared_ptr<const AudioCompartido09> referenciaAudio09;
+    juce::CriticalSection candadoCompartido09;
     std::atomic<bool> referenciaActiva09 { false };
     std::atomic<float> referenciaGanancia09 { 1.0f };
     std::atomic<long long> referenciaPos09 { 0 };
-    std::shared_ptr<const std::vector<float>> preescuchaAudio09;
-    double preescuchaMuestreo09 = 44100.0;
+    std::shared_ptr<const AudioCompartido09> preescuchaAudio09;
     std::atomic<long long> preescuchaPos09 { -1 };
     std::atomic<float> padFrecuencia09 { 0.0f };
     std::atomic<long long> padMuestras09 { 0 };
@@ -14693,7 +15232,7 @@ private:
     std::atomic<int> sonidoMetronomo09 { 0 };   // 0 click,1 madera,2 voz synth
     std::atomic<float> paneoMetronomo09 { 0.5f };
     int cuentaCompases09 = 1;
-    bool metronomoSoloGrabando09 = false;
+    std::atomic<bool> metronomoSoloGrabando09 { false };
     // Mapas tempo/compas/tonalidad + comentarios + setlist
     struct EventoMapa09 { int paso = 0; float valor = 120.0f; int valor2 = 4; };
     std::vector<EventoMapa09> mapaTempo09, mapaCompas09, mapaTonalidad09;
