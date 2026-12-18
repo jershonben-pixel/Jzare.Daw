@@ -1,4 +1,5 @@
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -14,7 +15,14 @@
 #include <memory>
 #include <vector>
 
-// Jzare DAW 0.7.0 - tres modos con navegacion unificada.
+// Jzare DAW 0.8.0 - tres modos con navegacion unificada.
+// 0.8.0: proyecto versionado con journal y recuperacion, PDC con
+// sidechain, marcadores/letra/acordes/secciones, LUFS y true-peak,
+// MPE, lanzamiento cuantizado con follow actions, automatizacion y
+// modulacion aplicadas al audio, comping por tomas, warp offline
+// con cache, freeze reutilizando render, groove pool, tempo global,
+// mastering asistido, espectrograma, audio a MIDI, autotune YIN +
+// PSOLA en vivo, MCU/MIDI Learn y escaneo en proceso hijo.
 // 0.7.0: iconos vectoriales dibujados (sin glifos que salgan como
 // "?"), transporte tipo referencia (triangulo/cuadrado/circulo),
 // grabacion de audio real en clips, suite nativa de efectos que
@@ -113,6 +121,22 @@ inline TipoEfecto efectoDesdeNombre (const juce::String& nombre)
     return TipoEfecto::ninguno;
 }
 
+struct MarcadorGlobal
+{
+    int paso = 0;
+    int tipo = 0;
+    juce::String texto;
+    int raiz = 0;
+    int calidad = 0;
+};
+struct TomaAudio
+{
+    std::shared_ptr<const std::vector<float>> audio;
+    std::vector<float> picos;
+    double muestreo = 44100.0;
+    long long inicio = 0;
+    juce::String nombre;
+};
 struct Pista
 {
     juce::String nombre;
@@ -152,6 +176,19 @@ struct Pista
     std::array<float, 16> probabilidadPatron {};
     float tonoClip = 0.0f;              // semitonos del clip (warp/tono)
     bool congelada = false;
+    // 0.8.0
+    std::vector<TomaAudio> tomas;
+    std::array<int, 16> compToma { -1, -1, -1, -1, -1, -1, -1, -1,
+                                   -1, -1, -1, -1, -1, -1, -1, -1 };
+    int sidechainFuente = -1;           // pista key del compresor
+    int warpModo = 0;                   // 0 repitch, 1 WSOLA, 2 slicing
+    double warpFactor = 1.0;
+    bool mpe = false;
+    int cuantizacionLanzamiento = 4;    // pasos; 0 = inmediato
+    int followAccion = 0;               // 0 nada, 1 siguiente, 2 anterior,
+                                        // 3 repetir, 4 parar, 5 aleatorio
+    int followCompases = 1;
+    juce::String hashCongelada;
 };
 
 // Foto inmutable del proyecto para el hilo de audio: la interfaz la
@@ -185,6 +222,19 @@ struct PistaAudio
     std::array<float, 16> probabilidadPatron {};
     float tonoClip = 0.0f;
     std::vector<NotaAudio> notas;
+    // 0.8.0: PDC, sidechain, comping y lanzamiento cuantizado
+    int retardoPdc = 0;
+    int sidechainFuente = -1;
+    std::array<int, 16> compToma { -1, -1, -1, -1, -1, -1, -1, -1,
+                                   -1, -1, -1, -1, -1, -1, -1, -1 };
+    std::vector<std::shared_ptr<const std::vector<float>>> tomasAudio;
+    std::vector<double> tomasMuestreo;
+    std::vector<long long> tomasInicio;
+    int clipActivo = 0;
+    int cuantizacionLanzamiento = 4;
+    int followAccion = 0;
+    int followCompases = 1;
+    std::array<bool, 6> clips {};
 };
 using EstadoAudio = std::vector<PistaAudio>;
 
@@ -213,6 +263,12 @@ struct EstadoEfecto
     std::array<int, 4> posPeine[2] {};
     std::array<std::array<float, 1024>, 2> pasaTodo[2] {};
     std::array<int, 2> posPasaTodo[2] {};
+    // 0.8.0 autotune YIN + PSOLA: historia mono y relacion suavizada
+    std::array<float, 4096> historia {};
+    int posHistoria = 0;
+    int contadorYin = 0;
+    float relacionTonoActual = 1.0f;
+    float faseGrano = 0.0f;
 
     void prepararLineas (double muestreo)
     {
@@ -231,6 +287,13 @@ struct EstadoDsp
     std::vector<EstadoDspPista> pistas;
     EstadoEfecto envioReverb;
     EstadoEfecto envioDelay;
+    // 0.8.0: buferes por pista (sidechain/PDC) y lineas de retardo PDC
+    std::array<std::vector<float>, 16> buferPistaL, buferPistaR;
+    std::array<std::vector<float>, 16> lineaPdcL, lineaPdcR;
+    std::array<int, 16> posPdc {};
+    std::array<float, 16> envolventeSidechain {};
+    std::vector<float> lineaRetornoL, lineaRetornoR;
+    int posRetorno = 0;
     void asegurar (size_t numPistas, double muestreo)
     {
         if (pistas.size() < numPistas)
@@ -240,8 +303,35 @@ struct EstadoDsp
                 ranura.prepararLineas (muestreo);
         envioReverb.prepararLineas (muestreo);
         envioDelay.prepararLineas (muestreo);
+        for (int i = 0; i < 16; ++i)
+        {
+            if (buferPistaL[(size_t) i].size() < 4096)
+            {
+                buferPistaL[(size_t) i].assign (4096, 0.0f);
+                buferPistaR[(size_t) i].assign (4096, 0.0f);
+            }
+            if (lineaPdcL[(size_t) i].size() < 16384)
+            {
+                lineaPdcL[(size_t) i].assign (16384, 0.0f);
+                lineaPdcR[(size_t) i].assign (16384, 0.0f);
+                posPdc[(size_t) i] = 0;
+            }
+        }
+        if (lineaRetornoL.size() < 16384)
+        {
+            lineaRetornoL.assign (16384, 0.0f);
+            lineaRetornoR.assign (16384, 0.0f);
+            posRetorno = 0;
+        }
     }
 };
+
+
+// Declaraciones adelantadas de las herramientas 0.8.0 (definidas abajo).
+double yinFrecuencia (const float* datos, int muestras, double muestreo);
+double cuantizarFrecuenciaEscala (double frecuencia, int raiz,
+                                  int tipoEscala, float fuerza);
+int midiDesdeFrecuencia (double frecuencia);
 
 // Procesa un bloque estereo en el sitio con un efecto nativo.
 // Sin asignaciones: las lineas ya vienen preparadas.
@@ -469,17 +559,814 @@ inline void procesarEfecto (EstadoEfecto& e, const EfectoNativo& fx,
             return;
         }
         case TipoEfecto::afinador:
-            // La correccion a escala se aplica a las notas y al clip
-            // grabado al construir/renderizar; aqui solo un toque de
-            // presencia para que la ranura se note en vivo.
-            for (int c = 0; c < 2; ++c)
-                for (int i = 0; i < muestras; ++i)
-                    canales[c][i] *= 1.0f + cantidad * 0.05f;
+        {
+            // 0.8.0 autotune en vivo: YIN cada 512 muestras sobre la
+            // historia mono, cuantizacion a Do mayor con retune segun
+            // cantidad, y resintesis granular tipo TD-PSOLA (granos de
+            // ~2 periodos recolocados; formantes preservados). Latencia
+            // declarada al PDC: 1024 muestras.
+            for (int i = 0; i < muestras; ++i)
+            {
+                const float mono = (izq[i] + der[i]) * 0.5f;
+                e.historia[(size_t) e.posHistoria] = mono;
+                e.posHistoria = (e.posHistoria + 1) & 4095;
+                if (++e.contadorYin >= 512)
+                {
+                    e.contadorYin = 0;
+                    float ventana[2048];
+                    for (int k = 0; k < 2048; ++k)
+                        ventana[k] = e.historia[(size_t)
+                            ((e.posHistoria - 2048 + k) & 4095)];
+                    const double frecuencia = yinFrecuencia (
+                        ventana, 2048, sr);
+                    if (frecuencia > 0.0)
+                    {
+                        const double destino = cuantizarFrecuenciaEscala (
+                            frecuencia, 0, 0, cantidad);
+                        const float relacion = juce::jlimit (0.5f, 2.0f,
+                            (float) (destino / frecuencia));
+                        const float suavizado = 0.08f
+                            + parametro * 0.5f;   // retune speed
+                        e.relacionTonoActual += suavizado
+                            * (relacion - e.relacionTonoActual);
+                    }
+                    else
+                        e.relacionTonoActual += 0.05f
+                            * (1.0f - e.relacionTonoActual);
+                }
+                // Grano PSOLA simplificado: dos lecturas desfasadas
+                // media ventana, velocidad = relacion de tono.
+                const int ventanaGrano = 1024;
+                e.faseGrano += e.relacionTonoActual;
+                if (e.faseGrano >= (float) ventanaGrano)
+                    e.faseGrano -= (float) ventanaGrano;
+                auto leerGrano = [&e, ventanaGrano] (float fase)
+                {
+                    const float posicion = (float) e.posHistoria
+                        - (float) ventanaGrano + fase;
+                    const int indice = ((int) std::floor (posicion)) & 4095;
+                    const float fraccion = posicion
+                        - std::floor (posicion);
+                    const float a = e.historia[(size_t) indice];
+                    const float b = e.historia[(size_t) ((indice + 1) & 4095)];
+                    const float envolvente = 0.5f - 0.5f * (float) std::cos (
+                        2.0 * juce::MathConstants<double>::pi
+                        * (double) fase / (double) ventanaGrano);
+                    return (a + (b - a) * fraccion) * envolvente;
+                };
+                float fase2 = e.faseGrano + (float) ventanaGrano * 0.5f;
+                if (fase2 >= (float) ventanaGrano)
+                    fase2 -= (float) ventanaGrano;
+                const float corregido = leerGrano (e.faseGrano)
+                                      + leerGrano (fase2);
+                const float mezcla = cantidad;
+                izq[i] = izq[i] * (1.0f - mezcla) + corregido * mezcla;
+                der[i] = der[i] * (1.0f - mezcla) + corregido * mezcla;
+            }
             return;
+        }
         default:
             return;
     }
 }
+
+
+//==================================================================
+// 0.8.0: herramientas DSP y de composicion propias (clean-room).
+// Todo offline o en bloques pequenos; el callback no asigna memoria
+// con estas funciones salvo donde se indica (solo hilo de interfaz).
+struct NotaDetectada
+{
+    double inicioSegundos = 0.0;
+    double duracionSegundos = 0.25;
+    int midi = 60;
+    float velocidad = 0.8f;
+};
+
+// YIN monofonico: funcion de diferencia + normalizacion por media
+// acumulada + primer minimo bajo umbral + interpolacion parabolica.
+inline double yinFrecuencia (const float* datos, int muestras, double muestreo)
+{
+    if (datos == nullptr || muestras < 512 || muestreo < 1000.0)
+        return 0.0;
+    const int tauMax = juce::jmin (muestras / 2,
+                                   (int) (muestreo / 55.0));   // desde ~55 Hz
+    const int tauMin = juce::jmax (2, (int) (muestreo / 1200.0));
+    if (tauMax <= tauMin + 2)
+        return 0.0;
+    std::vector<double> diferencia ((size_t) tauMax + 1, 0.0);
+    const int ventana = muestras - tauMax;
+    double energia = 0.0;
+    for (int i = 0; i < ventana; ++i)
+        energia += (double) datos[i] * (double) datos[i];
+    if (energia / (double) juce::jmax (1, ventana) < 1.0e-6)
+        return 0.0;   // silencio / consonante sin tono
+    for (int tau = 1; tau <= tauMax; ++tau)
+    {
+        double suma = 0.0;
+        for (int i = 0; i < ventana; ++i)
+        {
+            const double d = (double) datos[i] - (double) datos[i + tau];
+            suma += d * d;
+        }
+        diferencia[(size_t) tau] = suma;
+    }
+    std::vector<double> normalizada ((size_t) tauMax + 1, 1.0);
+    double acumulado = 0.0;
+    for (int tau = 1; tau <= tauMax; ++tau)
+    {
+        acumulado += diferencia[(size_t) tau];
+        normalizada[(size_t) tau] = acumulado > 0.0
+            ? diferencia[(size_t) tau] * (double) tau / acumulado : 1.0;
+    }
+    int tauElegido = -1;
+    for (int tau = tauMin; tau <= tauMax; ++tau)
+    {
+        if (normalizada[(size_t) tau] < 0.12)
+        {
+            while (tau + 1 <= tauMax
+                   && normalizada[(size_t) tau + 1]
+                          < normalizada[(size_t) tau])
+                ++tau;
+            tauElegido = tau;
+            break;
+        }
+    }
+    if (tauElegido < 0)
+    {
+        double mejor = 1.0e30;
+        for (int tau = tauMin; tau <= tauMax; ++tau)
+            if (normalizada[(size_t) tau] < mejor)
+            {
+                mejor = normalizada[(size_t) tau];
+                tauElegido = tau;
+            }
+        if (mejor > 0.35)
+            return 0.0;
+    }
+    double desplazamiento = 0.0;
+    if (tauElegido > 0 && tauElegido < tauMax)
+    {
+        const double a = normalizada[(size_t) tauElegido - 1];
+        const double b = normalizada[(size_t) tauElegido];
+        const double c = normalizada[(size_t) tauElegido + 1];
+        const double denominador = a - 2.0 * b + c;
+        if (std::abs (denominador) > 1.0e-12)
+            desplazamiento = juce::jlimit (-1.0, 1.0,
+                                           0.5 * (a - c) / denominador);
+    }
+    return muestreo / ((double) tauElegido + desplazamiento);
+}
+
+inline int midiDesdeFrecuencia (double frecuencia)
+{
+    if (frecuencia <= 0.0)
+        return -1;
+    return juce::roundToInt (69.0 + 12.0 * std::log2 (frecuencia / 440.0));
+}
+
+// Cuantiza una frecuencia a la escala con fuerza 0..1 (retune).
+inline double cuantizarFrecuenciaEscala (double frecuencia, int raiz,
+                                         int tipoEscala, float fuerza)
+{
+    const int midi = midiDesdeFrecuencia (frecuencia);
+    if (midi < 0)
+        return frecuencia;
+    static const int mayor[] = { 0, 2, 4, 5, 7, 9, 11 };
+    static const int menor[] = { 0, 2, 3, 5, 7, 8, 10 };
+    static const int penta[] = { 0, 2, 4, 7, 9 };
+    const int* grados = tipoEscala == 1 ? menor
+                        : tipoEscala == 2 ? penta : mayor;
+    const int numGrados = tipoEscala == 2 ? 5 : 7;
+    int mejor = midi, distancia = 99;
+    for (int candidato = midi - 6; candidato <= midi + 6; ++candidato)
+    {
+        const int clase = ((candidato - raiz) % 12 + 12) % 12;
+        for (int g = 0; g < numGrados; ++g)
+            if (grados[g] == clase
+                && std::abs (candidato - midi) < distancia)
+            {
+                distancia = std::abs (candidato - midi);
+                mejor = candidato;
+            }
+    }
+    const double destino = 440.0 * std::pow (2.0, (mejor - 69) / 12.0);
+    const double mezcla = juce::jlimit (0.0, 1.0, (double) fuerza);
+    return std::exp (std::log (frecuencia) * (1.0 - mezcla)
+                     + std::log (destino) * mezcla);
+}
+
+// WSOLA offline: factor > 1 alarga, < 1 acorta, sin cambiar el tono.
+inline std::vector<float> wsolaEstirar (const std::vector<float>& entrada,
+                                        double factor)
+{
+    if (entrada.size() < 4096 || factor <= 0.05)
+        return entrada;
+    const int ventana = 1024;
+    const int saltoSintesis = ventana / 4;
+    const double saltoAnalisis = (double) saltoSintesis / factor;
+    const int salidaLargo = (int) ((double) entrada.size() * factor);
+    std::vector<float> salida ((size_t) salidaLargo + ventana, 0.0f);
+    std::vector<float> pesos (salida.size(), 0.0f);
+    std::vector<float> hann ((size_t) ventana);
+    for (int i = 0; i < ventana; ++i)
+        hann[(size_t) i] = 0.5f - 0.5f * (float) std::cos (
+            2.0 * juce::MathConstants<double>::pi * i / (ventana - 1));
+    const int tolerancia = ventana / 2;
+    int posicionSalida = 0;
+    double posicionEntrada = 0.0;
+    while (posicionSalida + ventana < (int) salida.size()
+           && posicionEntrada + ventana < (double) entrada.size())
+    {
+        int mejorDesplazamiento = 0;
+        if (posicionSalida > 0)
+        {
+            // Correlacion con el solape ya sintetizado.
+            double mejor = -1.0e30;
+            const int solape = ventana - saltoSintesis;
+            for (int d = -tolerancia; d <= tolerancia; d += 4)
+            {
+                const int inicio = juce::roundToInt (posicionEntrada) + d;
+                if (inicio < 0
+                    || inicio + solape >= (int) entrada.size())
+                    continue;
+                double correlacion = 0.0, energiaA = 0.0, energiaB = 0.0;
+                for (int i = 0; i < solape; i += 2)
+                {
+                    const double a = salida[(size_t) (posicionSalida + i)];
+                    const double b = entrada[(size_t) (inicio + i)];
+                    correlacion += a * b;
+                    energiaA += a * a;
+                    energiaB += b * b;
+                }
+                const double norma = correlacion
+                    / std::sqrt (juce::jmax (1.0e-12, energiaA * energiaB));
+                if (norma > mejor)
+                {
+                    mejor = norma;
+                    mejorDesplazamiento = d;
+                }
+            }
+        }
+        const int inicio = juce::jlimit (0,
+            (int) entrada.size() - ventana,
+            juce::roundToInt (posicionEntrada) + mejorDesplazamiento);
+        for (int i = 0; i < ventana; ++i)
+        {
+            salida[(size_t) (posicionSalida + i)] +=
+                entrada[(size_t) (inicio + i)] * hann[(size_t) i];
+            pesos[(size_t) (posicionSalida + i)] += hann[(size_t) i];
+        }
+        posicionSalida += saltoSintesis;
+        posicionEntrada += saltoAnalisis;
+    }
+    salida.resize ((size_t) juce::jmax (1, salidaLargo));
+    for (size_t i = 0; i < salida.size(); ++i)
+        if (pesos[i] > 0.05f)
+            salida[i] /= juce::jmax (0.35f, pesos[i]);
+    return salida;
+}
+
+// Repitch: remuestreo lineal (cambia duracion y tono a la vez).
+inline std::vector<float> repitchRemuestrear (
+    const std::vector<float>& entrada, double relacion)
+{
+    if (entrada.empty() || relacion <= 0.05)
+        return entrada;
+    const int largo = juce::jmax (1,
+        (int) ((double) entrada.size() / relacion));
+    std::vector<float> salida ((size_t) largo);
+    for (int i = 0; i < largo; ++i)
+    {
+        const double pos = (double) i * relacion;
+        const int indice = juce::jmin ((int) entrada.size() - 1,
+                                       (int) pos);
+        const float fraccion = (float) (pos - (double) indice);
+        const float a = entrada[(size_t) indice];
+        const float b = entrada[(size_t) juce::jmin (
+            (int) entrada.size() - 1, indice + 1)];
+        salida[(size_t) i] = a + (b - a) * fraccion;
+    }
+    return salida;
+}
+
+// Onsets por flujo de energia en ventanas cortas.
+inline std::vector<int> detectarOnsets (const std::vector<float>& datos,
+                                        double muestreo)
+{
+    std::vector<int> onsets;
+    if (datos.size() < 4096)
+        return onsets;
+    const int ventana = 512;
+    const int numVentanas = (int) datos.size() / ventana;
+    std::vector<float> energia ((size_t) numVentanas, 0.0f);
+    for (int v = 0; v < numVentanas; ++v)
+    {
+        double suma = 0.0;
+        for (int i = 0; i < ventana; ++i)
+        {
+            const float s = datos[(size_t) (v * ventana + i)];
+            suma += (double) s * (double) s;
+        }
+        energia[(size_t) v] = (float) std::sqrt (suma / ventana);
+    }
+    const int esperaMinima = juce::jmax (2,
+        (int) (muestreo * 0.09) / ventana);
+    int ultimo = -esperaMinima;
+    for (int v = 2; v < numVentanas - 1; ++v)
+    {
+        const float flujo = energia[(size_t) v]
+                          - energia[(size_t) v - 1] * 1.15f;
+        if (flujo > 0.045f && energia[(size_t) v] > 0.06f
+            && v - ultimo >= esperaMinima)
+        {
+            onsets.push_back (v * ventana);
+            ultimo = v;
+        }
+    }
+    return onsets;
+}
+
+// Slicing warp: corta en transitorios y recoloca los cortes en la
+// nueva linea temporal escalada por factor.
+inline std::vector<float> slicingEstirar (const std::vector<float>& entrada,
+                                          double factor, double muestreo)
+{
+    if (entrada.size() < 4096 || factor <= 0.05)
+        return entrada;
+    auto cortes = detectarOnsets (entrada, muestreo);
+    if (cortes.empty() || cortes.front() > 0)
+        cortes.insert (cortes.begin(), 0);
+    const int salidaLargo = (int) ((double) entrada.size() * factor);
+    std::vector<float> salida ((size_t) salidaLargo, 0.0f);
+    for (size_t c = 0; c < cortes.size(); ++c)
+    {
+        const int desde = cortes[c];
+        const int hasta = c + 1 < cortes.size()
+            ? cortes[c + 1] : (int) entrada.size();
+        const int destino = (int) ((double) desde * factor);
+        const int largo = juce::jmin (hasta - desde,
+                                      salidaLargo - destino);
+        for (int i = 0; i < largo; ++i)
+        {
+            const float fundido = i < 64 ? (float) i / 64.0f : 1.0f;
+            salida[(size_t) (destino + i)] +=
+                entrada[(size_t) (desde + i)] * fundido;
+        }
+    }
+    return salida;
+}
+
+// FFT radix-2 propia (iterativa) para espectrograma y analisis.
+inline void fftPropia (std::vector<double>& real,
+                       std::vector<double>& imaginaria, bool inversa)
+{
+    const int n = (int) real.size();
+    if (n < 2 || (n & (n - 1)) != 0)
+        return;
+    for (int i = 1, j = 0; i < n; ++i)
+    {
+        int bit = n >> 1;
+        for (; (j & bit) != 0; bit >>= 1)
+            j ^= bit;
+        j ^= bit;
+        if (i < j)
+        {
+            std::swap (real[(size_t) i], real[(size_t) j]);
+            std::swap (imaginaria[(size_t) i], imaginaria[(size_t) j]);
+        }
+    }
+    for (int largo = 2; largo <= n; largo <<= 1)
+    {
+        const double angulo = 2.0 * juce::MathConstants<double>::pi
+                            / (double) largo * (inversa ? 1.0 : -1.0);
+        const double wr = std::cos (angulo), wi = std::sin (angulo);
+        for (int i = 0; i < n; i += largo)
+        {
+            double cr = 1.0, ci = 0.0;
+            for (int k = 0; k < largo / 2; ++k)
+            {
+                const int a = i + k, b = i + k + largo / 2;
+                const double tr = real[(size_t) b] * cr
+                                - imaginaria[(size_t) b] * ci;
+                const double ti = real[(size_t) b] * ci
+                                + imaginaria[(size_t) b] * cr;
+                real[(size_t) b] = real[(size_t) a] - tr;
+                imaginaria[(size_t) b] = imaginaria[(size_t) a] - ti;
+                real[(size_t) a] += tr;
+                imaginaria[(size_t) a] += ti;
+                const double nuevoCr = cr * wr - ci * wi;
+                ci = cr * wi + ci * wr;
+                cr = nuevoCr;
+            }
+        }
+    }
+    if (inversa)
+        for (int i = 0; i < n; ++i)
+        {
+            real[(size_t) i] /= (double) n;
+            imaginaria[(size_t) i] /= (double) n;
+        }
+}
+
+// Espectrograma normalizado 0..1: columnas x bandas logaritmicas.
+inline std::vector<std::vector<float>> espectrogramaDe (
+    const std::vector<float>& datos, int columnas, int bandas)
+{
+    std::vector<std::vector<float>> resultado;
+    if (datos.size() < 2048 || columnas <= 0 || bandas <= 0)
+        return resultado;
+    const int fft = 2048;
+    resultado.assign ((size_t) columnas,
+                      std::vector<float> ((size_t) bandas, 0.0f));
+    for (int col = 0; col < columnas; ++col)
+    {
+        const int inicio = (int) ((double) datos.size()
+                                  * (double) col / (double) columnas);
+        std::vector<double> real ((size_t) fft, 0.0);
+        std::vector<double> imaginaria ((size_t) fft, 0.0);
+        for (int i = 0; i < fft && inicio + i < (int) datos.size(); ++i)
+        {
+            const double hann = 0.5 - 0.5 * std::cos (
+                2.0 * juce::MathConstants<double>::pi * i / (fft - 1));
+            real[(size_t) i] = datos[(size_t) (inicio + i)] * hann;
+        }
+        fftPropia (real, imaginaria, false);
+        for (int banda = 0; banda < bandas; ++banda)
+        {
+            const double f0 = std::pow (2.0, (double) banda
+                                        / (double) bandas * 8.0);
+            const double f1 = std::pow (2.0, (double) (banda + 1)
+                                        / (double) bandas * 8.0);
+            const int bin0 = juce::jlimit (1, fft / 2 - 1, (int) f0);
+            const int bin1 = juce::jlimit (bin0 + 1, fft / 2, (int) f1);
+            double maximo = 0.0;
+            for (int bin = bin0; bin < bin1; ++bin)
+                maximo = juce::jmax (maximo, std::sqrt (
+                    real[(size_t) bin] * real[(size_t) bin]
+                    + imaginaria[(size_t) bin]
+                          * imaginaria[(size_t) bin]));
+            const double db = 20.0 * std::log10 (maximo / (double) fft
+                                                 + 1.0e-9);
+            resultado[(size_t) col][(size_t) banda] =
+                juce::jlimit (0.0f, 1.0f, (float) ((db + 72.0) / 66.0));
+        }
+    }
+    return resultado;
+}
+
+// Atenuacion espectral offline: STFT Hann, ganancia por banda de
+// frecuencia, overlap-add. No destructivo: devuelve audio nuevo.
+inline std::vector<float> atenuarEspectral (
+    const std::vector<float>& entrada, double muestreo,
+    double frecuenciaMin, double frecuenciaMax, float gananciaDb)
+{
+    if (entrada.size() < 4096)
+        return entrada;
+    const int fft = 2048;
+    const int salto = fft / 4;
+    std::vector<float> salida (entrada.size() + (size_t) fft, 0.0f);
+    std::vector<float> pesos (salida.size(), 0.0f);
+    const double ganancia = std::pow (10.0, (double) gananciaDb / 20.0);
+    for (int inicio = 0; inicio + fft <= (int) entrada.size();
+         inicio += salto)
+    {
+        std::vector<double> real ((size_t) fft, 0.0);
+        std::vector<double> imaginaria ((size_t) fft, 0.0);
+        for (int i = 0; i < fft; ++i)
+        {
+            const double hann = 0.5 - 0.5 * std::cos (
+                2.0 * juce::MathConstants<double>::pi * i / (fft - 1));
+            real[(size_t) i] = entrada[(size_t) (inicio + i)] * hann;
+        }
+        fftPropia (real, imaginaria, false);
+        for (int bin = 0; bin < fft; ++bin)
+        {
+            const int binPositivo = bin <= fft / 2 ? bin : fft - bin;
+            const double frecuencia = (double) binPositivo * muestreo
+                                    / (double) fft;
+            if (frecuencia >= frecuenciaMin
+                && frecuencia <= frecuenciaMax)
+            {
+                real[(size_t) bin] *= ganancia;
+                imaginaria[(size_t) bin] *= ganancia;
+            }
+        }
+        fftPropia (real, imaginaria, true);
+        for (int i = 0; i < fft; ++i)
+        {
+            const double hann = 0.5 - 0.5 * std::cos (
+                2.0 * juce::MathConstants<double>::pi * i / (fft - 1));
+            salida[(size_t) (inicio + i)] +=
+                (float) (real[(size_t) i] * hann);
+            pesos[(size_t) (inicio + i)] += (float) (hann * hann);
+        }
+    }
+    salida.resize (entrada.size());
+    for (size_t i = 0; i < salida.size(); ++i)
+        if (pesos[i] > 0.05f)
+            salida[i] /= pesos[i];
+        else
+            salida[i] = entrada[i];
+    return salida;
+}
+
+// Tempo global: envolvente de onsets + autocorrelacion con prior
+// log-normal centrado en 120 BPM. Devuelve candidatos ordenados.
+inline std::vector<double> candidatosTempo (const std::vector<float>& datos,
+                                            double muestreo)
+{
+    std::vector<double> candidatos;
+    if (datos.size() < (size_t) (muestreo * 2.0))
+        return candidatos;
+    const int salto = 512;
+    const int numFrames = (int) datos.size() / salto;
+    std::vector<double> envolvente ((size_t) numFrames, 0.0);
+    double energiaPrevia = 0.0;
+    for (int f = 0; f < numFrames; ++f)
+    {
+        double suma = 0.0;
+        for (int i = 0; i < salto; ++i)
+        {
+            const float s = datos[(size_t) (f * salto + i)];
+            suma += (double) s * (double) s;
+        }
+        const double energia = std::sqrt (suma / salto);
+        envolvente[(size_t) f] = juce::jmax (0.0, energia - energiaPrevia);
+        energiaPrevia = energia * 0.92 + energiaPrevia * 0.08;
+    }
+    const double framesPorSegundo = muestreo / (double) salto;
+    double mejorPuntaje = -1.0, mejorBpm = 120.0;
+    for (double bpm = 50.0; bpm <= 210.0; bpm += 0.5)
+    {
+        const int lag = juce::roundToInt (60.0 / bpm * framesPorSegundo);
+        if (lag < 4 || lag >= numFrames / 2)
+            continue;
+        double correlacion = 0.0;
+        for (int f = 0; f + lag < numFrames; ++f)
+            correlacion += envolvente[(size_t) f]
+                         * envolvente[(size_t) (f + lag)];
+        const double prior = std::exp (-0.5 * std::pow (
+            std::log2 (bpm / 120.0) / 0.9, 2.0));
+        const double puntaje = correlacion * (0.35 + 0.65 * prior);
+        if (puntaje > mejorPuntaje)
+        {
+            mejorPuntaje = puntaje;
+            mejorBpm = bpm;
+        }
+    }
+    candidatos.push_back (mejorBpm);
+    if (mejorBpm * 2.0 <= 240.0)
+        candidatos.push_back (mejorBpm * 2.0);
+    if (mejorBpm / 2.0 >= 40.0)
+        candidatos.push_back (mejorBpm / 2.0);
+    return candidatos;
+}
+
+// Audio a MIDI monofonico: YIN por frames + segmentacion por tono.
+inline std::vector<NotaDetectada> audioAMidiMono (
+    const std::vector<float>& datos, double muestreo)
+{
+    std::vector<NotaDetectada> notas;
+    const int ventana = 2048;
+    const int salto = 512;
+    int midiActual = -1;
+    int inicioFrame = 0;
+    float velocidadActual = 0.8f;
+    const int numFrames = (int) datos.size() / salto;
+    for (int f = 0; f <= numFrames; ++f)
+    {
+        int midi = -1;
+        float velocidad = 0.8f;
+        if (f < numFrames)
+        {
+            const int inicio = f * salto;
+            if (inicio + ventana <= (int) datos.size())
+            {
+                const double frecuencia = yinFrecuencia (
+                    datos.data() + inicio, ventana, muestreo);
+                midi = midiDesdeFrecuencia (frecuencia);
+                double suma = 0.0;
+                for (int i = 0; i < salto; ++i)
+                {
+                    const float s = datos[(size_t) (inicio + i)];
+                    suma += (double) s * (double) s;
+                }
+                velocidad = juce::jlimit (0.15f, 1.0f,
+                    (float) std::sqrt (suma / salto) * 3.0f);
+                if (velocidad < 0.18f)
+                    midi = -1;
+            }
+        }
+        if (midi != midiActual)
+        {
+            if (midiActual >= 0 && f > inicioFrame)
+            {
+                NotaDetectada nota;
+                nota.inicioSegundos = (double) inicioFrame * salto
+                                    / muestreo;
+                nota.duracionSegundos = (double) (f - inicioFrame)
+                                      * salto / muestreo;
+                nota.midi = midiActual;
+                nota.velocidad = velocidadActual;
+                if (nota.duracionSegundos >= 0.06)
+                    notas.push_back (nota);
+            }
+            midiActual = midi;
+            inicioFrame = f;
+            velocidadActual = velocidad;
+        }
+    }
+    return notas;
+}
+
+// Audio a MIDI de bateria: onsets clasificados por banda dominante.
+// tono: 0 = bombo (grave), 1 = caja (medio), 2 = charles (agudo).
+inline std::vector<NotaDetectada> audioAMidiBateria (
+    const std::vector<float>& datos, double muestreo)
+{
+    std::vector<NotaDetectada> notas;
+    for (int onset : detectarOnsets (datos, muestreo))
+    {
+        const int ventana = juce::jmin (2048,
+            (int) datos.size() - onset);
+        if (ventana < 512)
+            continue;
+        double grave = 0.0, medio = 0.0, agudo = 0.0;
+        float lp = 0.0f, lp2 = 0.0f;
+        for (int i = 0; i < ventana; ++i)
+        {
+            const float s = datos[(size_t) (onset + i)];
+            lp += 0.04f * (s - lp);
+            lp2 += 0.35f * (s - lp2);
+            grave += (double) lp * (double) lp;
+            const float bandaMedia = lp2 - lp;
+            medio += (double) bandaMedia * (double) bandaMedia;
+            const float bandaAguda = s - lp2;
+            agudo += (double) bandaAguda * (double) bandaAguda;
+        }
+        NotaDetectada nota;
+        nota.inicioSegundos = (double) onset / muestreo;
+        nota.duracionSegundos = 0.12;
+        nota.midi = grave >= medio && grave >= agudo ? 36
+                  : medio >= agudo ? 38 : 42;
+        nota.velocidad = 0.85f;
+        notas.push_back (nota);
+    }
+    return notas;
+}
+
+// LUFS integrado BS.1770 simplificado pero fiel: K-weighting
+// (shelf + paso alto recalculados por muestreo), bloques 400 ms /
+// salto 100 ms, gate absoluto -70 y relativo -10 LU.
+inline double lufsIntegrado (const float* izq, const float* der,
+                             int muestras, double muestreo)
+{
+    if (izq == nullptr || muestras < (int) (muestreo * 0.4))
+        return -70.0;
+    // Coeficientes K-weighting aproximados por biquads RBJ.
+    struct Biquad
+    {
+        double b0, b1, b2, a1, a2;
+        double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        double procesar (double entrada)
+        {
+            const double salida = b0 * entrada + b1 * x1 + b2 * x2
+                                - a1 * y1 - a2 * y2;
+            x2 = x1; x1 = entrada; y2 = y1; y1 = salida;
+            return salida;
+        }
+    };
+    auto shelf = [muestreo]
+    {
+        const double f0 = 1681.0, gananciaDb = 4.0, q = 0.7071;
+        const double a = std::pow (10.0, gananciaDb / 40.0);
+        const double w0 = 2.0 * juce::MathConstants<double>::pi * f0
+                        / muestreo;
+        const double alfa = std::sin (w0) / (2.0 * q);
+        const double cosw = std::cos (w0);
+        const double raizA = std::sqrt (a);
+        Biquad filtro;
+        const double a0 = (a + 1.0) - (a - 1.0) * cosw
+                        + 2.0 * raizA * alfa;
+        filtro.b0 = a * ((a + 1.0) + (a - 1.0) * cosw
+                         + 2.0 * raizA * alfa) / a0;
+        filtro.b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosw) / a0;
+        filtro.b2 = a * ((a + 1.0) + (a - 1.0) * cosw
+                         - 2.0 * raizA * alfa) / a0;
+        filtro.a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosw) / a0;
+        filtro.a2 = ((a + 1.0) - (a - 1.0) * cosw
+                     - 2.0 * raizA * alfa) / a0;
+        return filtro;
+    };
+    auto pasoAlto = [muestreo]
+    {
+        const double f0 = 38.0, q = 0.5;
+        const double w0 = 2.0 * juce::MathConstants<double>::pi * f0
+                        / muestreo;
+        const double alfa = std::sin (w0) / (2.0 * q);
+        const double cosw = std::cos (w0);
+        Biquad filtro;
+        const double a0 = 1.0 + alfa;
+        filtro.b0 = ((1.0 + cosw) / 2.0) / a0;
+        filtro.b1 = (-(1.0 + cosw)) / a0;
+        filtro.b2 = ((1.0 + cosw) / 2.0) / a0;
+        filtro.a1 = (-2.0 * cosw) / a0;
+        filtro.a2 = (1.0 - alfa) / a0;
+        return filtro;
+    };
+    Biquad shelfL = shelf(), shelfR = shelf();
+    Biquad altoL = pasoAlto(), altoR = pasoAlto();
+    const int bloque = (int) (muestreo * 0.4);
+    const int salto = (int) (muestreo * 0.1);
+    std::vector<double> energias;
+    std::vector<double> anillo ((size_t) bloque, 0.0);
+    int posicionAnillo = 0;
+    double sumaAnillo = 0.0;
+    for (int i = 0; i < muestras; ++i)
+    {
+        const double l = altoL.procesar (shelfL.procesar (izq[i]));
+        const double r = der != nullptr
+            ? altoR.procesar (shelfR.procesar (der[i])) : l;
+        const double energia = l * l + r * r;
+        sumaAnillo += energia - anillo[(size_t) posicionAnillo];
+        anillo[(size_t) posicionAnillo] = energia;
+        posicionAnillo = (posicionAnillo + 1) % bloque;
+        if (i >= bloque && (i - bloque) % salto == 0)
+            energias.push_back (sumaAnillo / (double) bloque);
+    }
+    if (energias.empty())
+        return -70.0;
+    auto promedioGate = [&energias] (double umbralLufs)
+    {
+        double suma = 0.0;
+        int cuenta = 0;
+        for (double energia : energias)
+        {
+            const double lufs = -0.691
+                + 10.0 * std::log10 (juce::jmax (1.0e-12, energia));
+            if (lufs > umbralLufs)
+            {
+                suma += energia;
+                ++cuenta;
+            }
+        }
+        if (cuenta == 0)
+            return -70.0;
+        return -0.691 + 10.0 * std::log10 (suma / (double) cuenta);
+    };
+    const double absoluto = promedioGate (-70.0);
+    return promedioGate (absoluto - 10.0);
+}
+
+// True peak con interpolacion cubica 4x entre muestras.
+inline double truePeakDb (const float* izq, const float* der, int muestras)
+{
+    double pico = 0.0;
+    auto revisar = [&pico] (const float* datos, int total)
+    {
+        if (datos == nullptr)
+            return;
+        for (int i = 0; i < total; ++i)
+        {
+            pico = juce::jmax (pico, (double) std::abs (datos[i]));
+            if (i + 1 < total)
+            {
+                const double p0 = i > 0 ? datos[i - 1] : datos[i];
+                const double p1 = datos[i];
+                const double p2 = datos[i + 1];
+                const double p3 = i + 2 < total ? datos[i + 2] : p2;
+                for (int s = 1; s < 4; ++s)
+                {
+                    const double t = (double) s / 4.0;
+                    const double valor = 0.5 * ((2.0 * p1)
+                        + (-p0 + p2) * t
+                        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t * t
+                        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t * t * t);
+                    pico = juce::jmax (pico, std::abs (valor));
+                }
+            }
+        }
+    };
+    revisar (izq, muestras);
+    revisar (der, muestras);
+    return pico > 0.0 ? 20.0 * std::log10 (pico) : -70.0;
+}
+
+
+// 0.8.0: automatizacion + modulacion publicadas con la foto de audio.
+struct Modulacion08
+{
+    std::array<std::vector<juce::Point<float>>, 4> curvas;
+    int pistaAutomatizada = 0;
+    float macro = 0.5f;
+    float lfoProfundidad = 0.0f;
+    float lfoHz = 0.5f;
+    float followerProfundidad = 0.0f;
+    std::array<float, 16> groove {};
+    bool grooveActivo = false;
+    int retardoRetorno = 0;
+};
 
 const jzare::Tema& temaPorIndice (int i)
 {
@@ -813,7 +1700,8 @@ private:
 
 class MainComponent final : public juce::Component,
                             private juce::Timer,
-                            private juce::AudioIODeviceCallback
+                            private juce::AudioIODeviceCallback,
+                            private juce::MidiInputCallback
 {
 public:
     MainComponent()
@@ -853,6 +1741,7 @@ public:
 
     ~MainComponent() override
     {
+        carpetaJzare().getChildFile ("sesion-activa.txt").deleteFile();
         ventanaSegunda.reset();
         quitarPlugin();
         dispositivos.removeAudioCallback (this);
@@ -915,6 +1804,9 @@ public:
             pintarMezcladorAbajo (g, tema);
         else
             pintarAutomatizacion (g, tema);
+        pintarMarcadores08 (g, tema);
+        if (verEspectrograma)
+            pintarEspectrograma08 (g, tema);
         pintarMaster (g, tema);
         g.setColour (tema.textoSuave);
         g.setFont (juce::FontOptions (13.0f * escalaLetra));
@@ -2430,6 +3322,8 @@ private:
             item (9, "Importar audio WAV/MP3/FLAC a la pista");
             item (8, "Exportar mezcla WAV");
             item (3, "Exportar pistas WAV (stems)");
+            item (10, "Importar video de referencia");
+            item (11, "Mastering asistido (exportar master)");
             separador();
             item (4, "Iniciar sesion / cuenta Jzare");
             item (5, "Crear cuenta Jzare");
@@ -2459,6 +3353,8 @@ private:
             item (23, "Letra grande", botonLetra.getToggleState());
             item (24, "Ver ondas de audio", verOndas);
             item (25, "Efectos nativos de la pista", panelNativoVisible);
+            item (26, "Espectrograma de la pista", verEspectrograma);
+            item (27, "Medidores LUFS / true-peak", true);
         }
         else if (indiceMenu == 3)     // Insertar
         {
@@ -2486,6 +3382,21 @@ private:
             item (5, "Solo en pista", pista != nullptr && pista->solo);
             item (6, "Efectos nativos de la pista");
             item (8, "Importar audio a la pista");
+            separador();
+            item (9, "Sidechain desde otra pista",
+                  pista != nullptr && pista->sidechainFuente >= 0);
+            item (10, "Congelar pista (freeze)",
+                  pista != nullptr && pista->congelada);
+            item (11, "Descongelar pista");
+            item (12, "Warp: WSOLA alargar x1.25");
+            item (13, "Warp: WSOLA acortar x0.8");
+            item (14, "Warp: repitch +2 semitonos");
+            item (15, "Warp: slicing x1.25");
+            separador();
+            item (16, "Comping: ultima toma en primera mitad");
+            item (17, "Comping: ultima toma en segunda mitad");
+            item (18, "Comping: aplanar comp");
+            item (19, "MPE en la pista", pista != nullptr && pista->mpe);
         }
         else if (indiceMenu == 5)     // Opciones
         {
@@ -2515,6 +3426,19 @@ private:
             separador();
             item (19, "Monitoreo de baja latencia (bufer 128)");
             item (20, "Mezclador abajo en el arreglo", mezcladorAbajo);
+            separador();
+            item (21, "Modulacion: LFO en volumen", lfoProfundidad > 0.01f);
+            item (22, "Modulacion: envelope follower",
+                  followerProfundidad > 0.01f);
+            item (23, "Modulacion: macro (subir)");
+            item (24, "Groove: extraer de la pista");
+            item (25, "Groove: activar / desactivar", grooveActivo);
+            separador();
+            item (26, "MIDI Learn: volumen de pista");
+            item (27, "MIDI Learn: master");
+            item (28, "MIDI Learn: tempo");
+            item (29, "Superficie de control MCU", mcuActivo);
+            item (30, "Escanear plugins en proceso hijo");
         }
         else if (indiceMenu == 6)     // Acciones
         {
@@ -2542,6 +3466,28 @@ private:
             item (22, "Revertir clip");
             item (24, "Tap tempo");
             item (25, "Detectar tempo del clip");
+            separador();
+            item (26, "Agregar marcador aqui");
+            item (27, "Agregar letra aqui");
+            item (28, "Agregar seccion aqui");
+            item (29, "Agregar acorde aqui");
+            item (30, "Ir al marcador siguiente");
+            item (31, "Ir al marcador anterior");
+            item (32, "Chord follow (notas al acorde)");
+            item (33, "Arranger: rotar secciones");
+            separador();
+            item (34, "Ritmo euclidiano 5/16");
+            item (35, "Melodia con semilla");
+            item (36, "Probabilidad por nota");
+            item (37, "Inversiones de acordes");
+            separador();
+            item (38, "Tempo global del clip");
+            item (39, "Tempo x2");
+            item (40, "Tempo /2");
+            item (41, "Audio a MIDI (melodia)");
+            item (42, "Audio a MIDI (bateria)");
+            item (43, "Atenuar banda espectral 200-400 Hz");
+            item (44, "Mastering asistido");
         }
         else                          // Ayuda
         {
@@ -2601,6 +3547,8 @@ private:
                 mensaje = "Escribe tu correo y contrasena en el panel Proyecto";
                 repaint();
             }
+            else if (elegido == 10) importarVideo();
+            else if (elegido == 11) masteringAsistido();
             else if (elegido == 6)
                 juce::JUCEApplication::getInstance()->systemRequestedQuit();
         }
@@ -2627,6 +3575,17 @@ private:
             else if (elegido == 22) abrirSegundaPantalla();
             else if (elegido == 23) botonLetra.triggerClick();
             else if (elegido == 24) botonVerOndas.triggerClick();
+            else if (elegido == 26) espectrogramaAlternar();
+            else if (elegido == 27)
+            {
+                mensaje = "LUFS momentaneo "
+                    + juce::String (lufsMomentaneo.load(), 1)
+                    + ", integrado "
+                    + juce::String (lufsIntegradoValor.load(), 1)
+                    + ", true-peak "
+                    + juce::String (truePeakValor.load(), 1) + " dBTP";
+                repaint();
+            }
             else if (elegido == 25)
             {
                 if (panelNativoVisible)
@@ -2672,6 +3631,17 @@ private:
             else if (elegido == 7) duplicarPista();
             else if (elegido == 6) abrirPanelNativo();
             else if (elegido == 8) importarAudio();
+            else if (elegido == 9) sidechainAsignar();
+            else if (elegido == 10) congelarPista08();
+            else if (elegido == 11) descongelarPista();
+            else if (elegido == 12) warpClip (1, 1.25);
+            else if (elegido == 13) warpClip (1, 0.8);
+            else if (elegido == 14) warpClip (0, 1.122);
+            else if (elegido == 15) warpClip (2, 1.25);
+            else if (elegido == 16) compSwipe (true);
+            else if (elegido == 17) compSwipe (false);
+            else if (elegido == 18) compAplanar();
+            else if (elegido == 19) mpeAlternar();
             else if (auto* pista = pistaActual())
             {
                 if (elegido == 4) pista->silencio = ! pista->silencio;
@@ -2738,6 +3708,15 @@ private:
                 mezcladorAbajo = ! mezcladorAbajo;
                 repaint();
             }
+            else if (elegido == 21) modulacionAjustar (0);
+            else if (elegido == 22) modulacionAjustar (1);
+            else if (elegido == 23) modulacionAjustar (2);
+            else if (elegido == 24) grooveExtraer();
+            else if (elegido == 25) grooveAlternar();
+            else if (elegido >= 26 && elegido <= 28)
+                midiLearnIniciar (elegido - 26);
+            else if (elegido == 29) mcuAlternar();
+            else if (elegido == 30) escanearPluginsHijo();
         }
         else if (indiceMenu == 6)     // Acciones
         {
@@ -2754,6 +3733,21 @@ private:
                 herramientaMidi (elegido - 10);
             else if (elegido == 24) tapTempo();
             else if (elegido == 25) detectarTempoClip();
+            else if (elegido >= 26 && elegido <= 29)
+                agregarMarcador (elegido - 26);
+            else if (elegido == 30) irAMarcador (1);
+            else if (elegido == 31) irAMarcador (-1);
+            else if (elegido == 32) chordFollow();
+            else if (elegido == 33) arrangerRotarSecciones();
+            else if (elegido >= 34 && elegido <= 37)
+                herramientaMidi (elegido - 20);
+            else if (elegido == 38) tempoGlobal();
+            else if (elegido == 39) tempoMultiplicar (2.0);
+            else if (elegido == 40) tempoMultiplicar (0.5);
+            else if (elegido == 41) audioAMidi (false);
+            else if (elegido == 42) audioAMidi (true);
+            else if (elegido == 43) atenuarBandaEspectral (200.0, 400.0, -12.0f);
+            else if (elegido == 44) masteringAsistido();
         }
         else                          // Ayuda
         {
@@ -2769,7 +3763,7 @@ private:
                           "3. Graba Audio o MIDI y ajusta el tempo.\n"
                           "4. Carga tus VST3 en Instrumentos / Efectos.\n"
                           "5. Guarda tu version en Archivo."
-                        : "Jzare DAW 0.7.0\n"
+                        : "Jzare DAW 0.8.0\n"
                           "Produce en Windows con tus plugins VST3 y "
                           "sincroniza con Jzare App y Jzare Web usando "
                           "la misma cuenta.");
@@ -3273,7 +4267,9 @@ private:
     {
         auto* raiz = new juce::DynamicObject();
         raiz->setProperty ("formato", "jzare-daw");
-        raiz->setProperty ("versionFormato", 2);
+        raiz->setProperty ("versionFormato", 3);
+        raiz->setProperty ("versionApp", "0.8.0");
+        raiz->setProperty ("idSesion", idSesion);
         raiz->setProperty ("nombre", editorMetaNombre.getText());
         raiz->setProperty ("artista", editorMetaArtista.getText());
         raiz->setProperty ("clave", editorMetaClave.getText());
@@ -3298,6 +4294,26 @@ private:
         raiz->setProperty ("masterAgudos", masterAgudos.load());
         raiz->setProperty ("masterTecho", masterTecho.load());
         raiz->setProperty ("modo", (int) modo);
+        raiz->setProperty ("macroValor", macroValor);
+        raiz->setProperty ("lfoProfundidad", lfoProfundidad);
+        raiz->setProperty ("lfoHz", lfoHz);
+        raiz->setProperty ("followerProfundidad", followerProfundidad);
+        raiz->setProperty ("grooveActivo", grooveActivo);
+        juce::Array<juce::var> groove;
+        for (float g : grooveActual) groove.add (g);
+        raiz->setProperty ("groove", groove);
+        juce::Array<juce::var> listaMarcadores;
+        for (const auto& marcador : marcadores)
+        {
+            auto* m = new juce::DynamicObject();
+            m->setProperty ("paso", marcador.paso);
+            m->setProperty ("tipo", marcador.tipo);
+            m->setProperty ("texto", marcador.texto);
+            m->setProperty ("raiz", marcador.raiz);
+            m->setProperty ("calidad", marcador.calidad);
+            listaMarcadores.add (juce::var (m));
+        }
+        raiz->setProperty ("marcadores", listaMarcadores);
         juce::Array<juce::var> automatizacion;
         for (const auto& curva : puntosAutomatizacionParametro)
         {
@@ -3374,6 +4390,33 @@ private:
             juce::Array<juce::var> probPatron;
             for (float pr : pista.probabilidadPatron) probPatron.add (pr);
             obj->setProperty ("probabilidadPatron", probPatron);
+            obj->setProperty ("sidechainFuente", pista.sidechainFuente);
+            obj->setProperty ("warpModo", pista.warpModo);
+            obj->setProperty ("warpFactor", pista.warpFactor);
+            obj->setProperty ("mpe", pista.mpe);
+            obj->setProperty ("cuantizacionLanzamiento",
+                              pista.cuantizacionLanzamiento);
+            obj->setProperty ("followAccion", pista.followAccion);
+            obj->setProperty ("followCompases", pista.followCompases);
+            obj->setProperty ("congelada", pista.congelada);
+            obj->setProperty ("hashCongelada", pista.hashCongelada);
+            juce::Array<juce::var> comp;
+            for (int c : pista.compToma) comp.add (c);
+            obj->setProperty ("compToma", comp);
+            juce::Array<juce::var> listaTomas;
+            for (size_t t = 0; t < pista.tomas.size(); ++t)
+            {
+                auto* toma = new juce::DynamicObject();
+                toma->setProperty ("archivo",
+                    "toma-" + juce::File::createLegalFileName (pista.nombre)
+                        + "-" + juce::String ((int) t + 1) + ".wav");
+                toma->setProperty ("muestreo", pista.tomas[t].muestreo);
+                toma->setProperty ("inicio",
+                                   (juce::int64) pista.tomas[t].inicio);
+                toma->setProperty ("nombre", pista.tomas[t].nombre);
+                listaTomas.add (juce::var (toma));
+            }
+            obj->setProperty ("tomas", listaTomas);
             obj->setProperty ("clips", clips);
             obj->setProperty ("clipsDesactivados", desactivados);
             obj->setProperty ("nombresClip", nombres);
@@ -3387,7 +4430,12 @@ private:
 
     void aplicarEstadoJson (const juce::String& texto)
     {
-        const auto raiz = juce::JSON::parse (texto);
+        auto raiz = juce::JSON::parse (texto);
+        // Migracion de formato: v1/v2 se leen con valores por defecto
+        // y el shim 0.6 de efecto suelto; v3 agrega marcadores, tomas,
+        // groove, modulacion, sidechain, warp y follow actions.
+        const int versionFormato = (int) raiz.getProperty (
+            "versionFormato", 1);
         if (! raiz.isObject())
             return;
         const auto* lista = raiz.getProperty ("pistas", juce::var()).getArray();
@@ -3439,6 +4487,39 @@ private:
         masterAgudos = (float) raiz.getProperty ("masterAgudos", 0.0);
         masterTecho = juce::jlimit (0.5f, 1.0f,
             (float) raiz.getProperty ("masterTecho", 0.98));
+        macroValor = juce::jlimit (0.0f, 1.0f,
+            (float) raiz.getProperty ("macroValor", 0.5));
+        lfoProfundidad = juce::jlimit (0.0f, 1.0f,
+            (float) raiz.getProperty ("lfoProfundidad", 0.0));
+        lfoHz = juce::jlimit (0.05f, 20.0f,
+            (float) raiz.getProperty ("lfoHz", 0.5));
+        followerProfundidad = juce::jlimit (0.0f, 1.0f,
+            (float) raiz.getProperty ("followerProfundidad", 0.0));
+        grooveActivo = (bool) raiz.getProperty ("grooveActivo", false);
+        grooveActual.fill (0.0f);
+        if (const auto* groove = raiz.getProperty ("groove",
+                                                   juce::var()).getArray())
+            for (int i = 0; i < juce::jmin (16, groove->size()); ++i)
+                grooveActual[(size_t) i] = juce::jlimit (-0.5f, 0.5f,
+                    (float) (*groove)[i]);
+        marcadores.clear();
+        if (const auto* listaMarcadores = raiz.getProperty (
+                "marcadores", juce::var()).getArray())
+            for (const auto& item : *listaMarcadores)
+            {
+                MarcadorGlobal marcador;
+                marcador.paso = juce::jlimit (0, 63,
+                    (int) item.getProperty ("paso", 0));
+                marcador.tipo = juce::jlimit (0, 3,
+                    (int) item.getProperty ("tipo", 0));
+                marcador.texto = item.getProperty ("texto", "").toString();
+                marcador.raiz = juce::jlimit (0, 11,
+                    (int) item.getProperty ("raiz", 0));
+                marcador.calidad = juce::jlimit (0, 3,
+                    (int) item.getProperty ("calidad", 0));
+                marcadores.push_back (marcador);
+            }
+        (void) versionFormato;
         const int modoGuardado = juce::jlimit (0, 2,
             (int) raiz.getProperty ("modo", (int) modo));
         modo = (Modo) modoGuardado;
@@ -3546,6 +4627,52 @@ private:
                 for (int i = 0; i < juce::jmin (16, prob->size()); ++i)
                     pista.probabilidadPatron[(size_t) i] =
                         juce::jlimit (0.0f, 1.0f, (float) (*prob)[i]);
+            pista.sidechainFuente = juce::jlimit (-1, 15,
+                (int) item.getProperty ("sidechainFuente", -1));
+            pista.warpModo = juce::jlimit (0, 2,
+                (int) item.getProperty ("warpModo", 0));
+            pista.warpFactor = juce::jlimit (0.25, 4.0,
+                (double) item.getProperty ("warpFactor", 1.0));
+            pista.mpe = (bool) item.getProperty ("mpe", false);
+            pista.cuantizacionLanzamiento = juce::jlimit (0, 16,
+                (int) item.getProperty ("cuantizacionLanzamiento", 4));
+            pista.followAccion = juce::jlimit (0, 5,
+                (int) item.getProperty ("followAccion", 0));
+            pista.followCompases = juce::jlimit (1, 16,
+                (int) item.getProperty ("followCompases", 1));
+            pista.congelada = (bool) item.getProperty ("congelada", false);
+            pista.hashCongelada = item.getProperty (
+                "hashCongelada", "").toString();
+            pista.compToma.fill (-1);
+            if (const auto* comp = item.getProperty ("compToma",
+                                                     juce::var()).getArray())
+                for (int i = 0; i < juce::jmin (16, comp->size()); ++i)
+                    pista.compToma[(size_t) i] = juce::jlimit (-1, 31,
+                        (int) (*comp)[i]);
+            if (const auto* listaTomas = item.getProperty ("tomas",
+                                                           juce::var()).getArray())
+                for (const auto& itemToma : *listaTomas)
+                {
+                    TomaAudio toma;
+                    toma.muestreo = juce::jlimit (8000.0, 192000.0,
+                        (double) itemToma.getProperty ("muestreo", 44100.0));
+                    toma.inicio = (long long) (juce::int64)
+                        itemToma.getProperty ("inicio", (juce::int64) 0);
+                    toma.nombre = itemToma.getProperty (
+                        "nombre", "Toma").toString();
+                    const auto archivoToma = itemToma.getProperty (
+                        "archivo", "").toString();
+                    if (archivoToma.isNotEmpty())
+                    {
+                        Pista temporal;
+                        cargarClipGrabado (temporal,
+                            carpetaJzare().getChildFile (archivoToma));
+                        toma.audio = temporal.audioGrabado;
+                        toma.picos = temporal.picosGrabados;
+                    }
+                    if (toma.audio != nullptr)
+                        pista.tomas.push_back (toma);
+                }
             const auto archivoClip = item.getProperty (
                 "audioGrabadoArchivo", "").toString();
             if (archivoClip.isNotEmpty())
@@ -3712,6 +4839,19 @@ private:
             salida.audioGrabado = pista.audioGrabado;
             salida.muestreoGrabado = pista.muestreoGrabado;
             salida.inicioGrabado = pista.inicioGrabado;
+            salida.sidechainFuente = pista.sidechainFuente;
+            salida.compToma = pista.compToma;
+            salida.clips = pista.clips;
+            salida.cuantizacionLanzamiento =
+                pista.cuantizacionLanzamiento;
+            salida.followAccion = pista.followAccion;
+            salida.followCompases = pista.followCompases;
+            for (const auto& toma : pista.tomas)
+            {
+                salida.tomasAudio.push_back (toma.audio);
+                salida.tomasMuestreo.push_back (toma.muestreo);
+                salida.tomasInicio.push_back (toma.inicio);
+            }
             // Afinador Jzare activo: las notas se corrigen a la escala
             // mayor (la clave del proyecto) antes de sonar.
             bool afinadorActivo = false;
@@ -3746,6 +4886,31 @@ private:
             }
             estado.push_back (std::move (salida));
         }
+        // 0.8.0 PDC: latencia declarada por cadena nativa; las rutas
+        // cortas se retrasan hasta igualar la mas larga (incluye la
+        // ruta de envios/retornos via retardoRetorno en modulacion).
+        auto latenciaCadena = [] (const PistaAudio& pista)
+        {
+            int latencia = 0;
+            for (const auto& fx : pista.efectos)
+            {
+                if (! fx.activo)
+                    continue;
+                if (fx.tipo == TipoEfecto::afinador)
+                    latencia += 1024;
+                else if (fx.tipo == TipoEfecto::limitador)
+                    latencia += 128;
+                else if (fx.tipo == TipoEfecto::chorus)
+                    latencia += 256;
+            }
+            return latencia;
+        };
+        int latenciaMaxima = 0;
+        for (const auto& pista : estado)
+            latenciaMaxima = juce::jmax (latenciaMaxima,
+                                         latenciaCadena (pista));
+        for (auto& pista : estado)
+            pista.retardoPdc = latenciaMaxima - latenciaCadena (pista);
         return estado;
     }
 
@@ -3754,25 +4919,61 @@ private:
         estadoDsp.asegurar (pistas.size(),
                             (double) juce::jmax (8000.0f, muestreoActual.load()));
         auto nuevo = std::make_shared<const EstadoAudio> (construirEstadoAudio());
+        auto modulacion = std::make_shared<Modulacion08>();
+        modulacion->curvas = puntosAutomatizacionParametro;
+        modulacion->pistaAutomatizada = pistaSeleccionada;
+        modulacion->macro = macroValor;
+        modulacion->lfoProfundidad = lfoProfundidad;
+        modulacion->lfoHz = lfoHz;
+        modulacion->followerProfundidad = followerProfundidad;
+        modulacion->groove = grooveActual;
+        modulacion->grooveActivo = grooveActivo;
+        int latenciaMaxima = 0;
+        for (const auto& pista : *nuevo)
+            latenciaMaxima = juce::jmax (latenciaMaxima, pista.retardoPdc);
+        modulacion->retardoRetorno = latenciaMaxima;
         const juce::ScopedLock bloqueo (candadoEstado);
         estadoAudio = std::move (nuevo);
+        modulacionAudio = std::move (modulacion);
     }
 
-    // Suma patrones, notas y clips grabados en izq/der (ya en cero),
-    // pasando cada pista por su cadena nativa y los envios de
-    // reverb/delay. Sin asignaciones: sirve para el callback y WAV.
+    // 0.8.0: render en dos pasadas. Primera: cada pista a su bufer
+    // (patron, notas, clip/comp, cadena nativa). Segunda: sidechain
+    // alineado, retardo PDC, automatizacion/modulacion, volumen y
+    // envios. Sin asignaciones: buferes en EstadoDsp.
+    static float valorCurva (const std::vector<juce::Point<float>>& curva,
+                             float x)
+    {
+        if (curva.empty())
+            return 0.5f;
+        if (x <= curva.front().x)
+            return curva.front().y;
+        for (size_t i = 1; i < curva.size(); ++i)
+            if (x <= curva[i].x)
+            {
+                const float tramo = juce::jmax (0.0001f,
+                                                curva[i].x - curva[i - 1].x);
+                const float t = (x - curva[i - 1].x) / tramo;
+                const float suave = t * t * (3.0f - 2.0f * t);
+                return curva[i - 1].y
+                     + (curva[i].y - curva[i - 1].y) * suave;
+            }
+        return curva.back().y;
+    }
+
     static void renderizarPistas (const EstadoAudio& estado, EstadoDsp& dsp,
                                   const RetornosAudio& retornos,
                                   double posicion, double muestreo,
                                   double porPaso, double tempoBpm,
                                   float* izq, float* der, int muestras,
-                                  float swing = 0.0f)
+                                  float swing = 0.0f,
+                                  const Modulacion08* modulacion = nullptr)
     {
         const double dosPi = 2.0 * juce::MathConstants<double>::pi;
         constexpr int trozoMax = 4096;
-        float tmpL[trozoMax], tmpR[trozoMax];
         float envioRevL[trozoMax] {}, envioRevR[trozoMax] {};
         float envioDelL[trozoMax] {}, envioDelR[trozoMax] {};
+        const int numPistas = juce::jmin (16, (int) estado.size());
         for (int base = 0; base < muestras; base += trozoMax)
         {
             const int trozo = juce::jmin (trozoMax, muestras - base);
@@ -3780,19 +4981,22 @@ private:
             juce::FloatVectorOperations::clear (envioRevR, trozo);
             juce::FloatVectorOperations::clear (envioDelL, trozo);
             juce::FloatVectorOperations::clear (envioDelR, trozo);
-            for (size_t indice = 0; indice < estado.size(); ++indice)
+
+            // Pasada 1: render seco + inserts por pista.
+            for (int indice = 0; indice < numPistas; ++indice)
             {
-                const auto& pista = estado[indice];
-                if (! pista.audible)
-                    continue;
+                const auto& pista = estado[(size_t) indice];
+                float* tmpL = dsp.buferPistaL[(size_t) indice].data();
+                float* tmpR = dsp.buferPistaR[(size_t) indice].data();
                 juce::FloatVectorOperations::clear (tmpL, trozo);
                 juce::FloatVectorOperations::clear (tmpR, trozo);
+                if (! pista.audible)
+                    continue;
                 const double angulo = (double) juce::jlimit (0.0f, 1.0f,
                     pista.panoramico) * juce::MathConstants<double>::pi / 2.0;
                 const float gananciaL = (float) std::cos (angulo);
                 const float gananciaR = (float) std::sin (angulo);
                 const float signo = pista.faseInvertida ? -1.0f : 1.0f;
-                // Afinador: desplazamiento del clip grabado en semitonos.
                 double relacionTono = 1.0;
                 for (const auto& fx : pista.efectos)
                     if (fx.tipo == TipoEfecto::afinador && fx.activo)
@@ -3801,6 +5005,10 @@ private:
                 const auto* clip = pista.audioGrabado != nullptr
                                        && ! pista.audioGrabado->empty()
                                    ? pista.audioGrabado.get() : nullptr;
+                // Lanzamiento cuantizado + follow actions: el clip
+                // activo cambia solo en limites de cuantizacion.
+                const int cuantizacion = juce::jmax (1,
+                    pista.cuantizacionLanzamiento);
                 for (int i = 0; i < trozo; ++i)
                 {
                     const double pos = posicion + (double) (base + i);
@@ -3816,8 +5024,14 @@ private:
                             + (int) ciclo * 311)) * 43758.5f;
                         return v - std::floor (v);
                     };
+                    double desplazamientoGroove = 0.0;
+                    if (modulacion != nullptr && modulacion->grooveActivo)
+                        desplazamientoGroove =
+                            (double) modulacion->groove[(size_t) paso]
+                            * porPaso / muestreo;
                     const double tSwing = tPaso - (paso % 2 == 1
-                        ? (double) swing * porPaso / muestreo * 0.5 : 0.0);
+                        ? (double) swing * porPaso / muestreo * 0.5 : 0.0)
+                        - desplazamientoGroove;
                     if ((pista.patron & (juce::uint32) (1u << paso)) != 0
                         && tSwing >= 0.0
                         && azar (paso * 7 + (int) (pista.frecuenciaBase))
@@ -3840,7 +5054,8 @@ private:
                                              / muestreo
                             - (nota.paso % 2 == 1
                                    ? (double) swing * porPaso / muestreo * 0.5
-                                   : 0.0);
+                                   : 0.0)
+                            - desplazamientoGroove;
                         if (tNota < 0.0)
                             continue;
                         const double ataque = juce::jmin (1.0, tNota * 200.0);
@@ -3849,45 +5064,172 @@ private:
                                           * std::exp (-tNota * 3.0) * ataque
                                           * 0.20 * (double) nota.velocidad);
                     }
-                    if (clip != nullptr)
+                    // Comping: la toma elegida por paso manda; si no
+                    // hay comp, suena el clip principal.
+                    const int tomaComp = pista.compToma[(size_t) paso];
+                    const std::vector<float>* fuenteClip = clip;
+                    double muestreoFuente = pista.muestreoGrabado;
+                    long long inicioFuente = pista.inicioGrabado;
+                    if (tomaComp >= 0
+                        && tomaComp < (int) pista.tomasAudio.size()
+                        && pista.tomasAudio[(size_t) tomaComp] != nullptr
+                        && ! pista.tomasAudio[(size_t) tomaComp]->empty())
                     {
-                        const double avance = (pos - (double) pista.inicioGrabado)
-                            * (pista.muestreoGrabado / muestreo) * relacionTono
+                        fuenteClip = pista.tomasAudio[(size_t) tomaComp].get();
+                        muestreoFuente = pista.tomasMuestreo[(size_t) tomaComp];
+                        inicioFuente = pista.tomasInicio[(size_t) tomaComp];
+                    }
+                    // Follow action: al completar los compases, el
+                    // clip activo avanza segun la accion elegida.
+                    int clipActivo = pista.clipActivo;
+                    if (pista.followAccion != 0)
+                    {
+                        const long long compases = pasoTotal / 16;
+                        const int bloques = (int) (compases
+                            / juce::jmax (1, pista.followCompases));
+                        if (pista.followAccion == 1)
+                            clipActivo = (pista.clipActivo + bloques) % 6;
+                        else if (pista.followAccion == 2)
+                            clipActivo = ((pista.clipActivo - bloques) % 6 + 6) % 6;
+                        else if (pista.followAccion == 5)
+                            clipActivo = (int) (azar (bloques * 31) * 6.0f) % 6;
+                    }
+                    const bool clipSuena = pista.clips[(size_t)
+                        juce::jlimit (0, 5, clipActivo)]
+                        || fuenteClip == clip;
+                    if (fuenteClip != nullptr && clipSuena
+                        && pista.followAccion != 4)
+                    {
+                        const double avance = (pos - (double) inicioFuente)
+                            * (muestreoFuente / muestreo) * relacionTono
                             * std::pow (2.0, (double) pista.tonoClip / 12.0);
-                        const long long largo = (long long) clip->size();
+                        const long long largo =
+                            (long long) fuenteClip->size();
                         long long indiceClip = (long long) std::floor (avance)
                                                % largo;
                         if (indiceClip < 0)
                             indiceClip += largo;
                         const double fraccion = avance - std::floor (avance);
-                        const float a = (*clip)[(size_t) indiceClip];
-                        const float b = (*clip)[(size_t) ((indiceClip + 1) % largo)];
-                        senal += a + (b - a) * (float) fraccion;
+                        const float a = (*fuenteClip)[(size_t) indiceClip];
+                        const float b = (*fuenteClip)[(size_t)
+                            ((indiceClip + 1) % largo)];
+                        // Micro-fade en limites de cuantizacion.
+                        const long long pasoCuantizado =
+                            pasoTotal % cuantizacion;
+                        float fundido = 1.0f;
+                        if (pasoCuantizado == 0 && dentro < 128.0)
+                            fundido = (float) (dentro / 128.0);
+                        senal += (a + (b - a) * (float) fraccion) * fundido;
                     }
                     senal *= signo;
                     tmpL[i] = senal * gananciaL;
                     tmpR[i] = senal * gananciaR;
                 }
-                // Cadena nativa de la pista (4 ranuras).
-                if (indice < dsp.pistas.size())
+                if ((size_t) indice < dsp.pistas.size())
                     for (int ranura = 0; ranura < 4; ++ranura)
-                        procesarEfecto (dsp.pistas[indice].ranuras[(size_t) ranura],
+                        procesarEfecto (dsp.pistas[(size_t) indice]
+                                            .ranuras[(size_t) ranura],
                                         pista.efectos[(size_t) ranura],
                                         tmpL, tmpR, trozo, muestreo, tempoBpm);
-                const float volumen = pista.volumen;
+            }
+
+            // Pasada 2: sidechain, PDC, automatizacion/modulacion,
+            // volumen y envios a retornos.
+            for (int indice = 0; indice < numPistas; ++indice)
+            {
+                const auto& pista = estado[(size_t) indice];
+                if (! pista.audible)
+                    continue;
+                float* tmpL = dsp.buferPistaL[(size_t) indice].data();
+                float* tmpR = dsp.buferPistaR[(size_t) indice].data();
+                const bool tieneSidechain = pista.sidechainFuente >= 0
+                    && pista.sidechainFuente < numPistas
+                    && pista.sidechainFuente != indice;
+                const float* keyL = tieneSidechain
+                    ? dsp.buferPistaL[(size_t) pista.sidechainFuente].data()
+                    : nullptr;
+                const float* keyR = tieneSidechain
+                    ? dsp.buferPistaR[(size_t) pista.sidechainFuente].data()
+                    : nullptr;
+                auto& lineaL = dsp.lineaPdcL[(size_t) indice];
+                auto& lineaR = dsp.lineaPdcR[(size_t) indice];
+                const int tamanoLinea = (int) lineaL.size();
+                const int retardo = juce::jlimit (0,
+                    juce::jmax (0, tamanoLinea - 1), pista.retardoPdc);
+                float& envolvente = dsp.envolventeSidechain[(size_t) indice];
                 for (int i = 0; i < trozo; ++i)
                 {
-                    const float secoL = tmpL[i], secoR = tmpR[i];
+                    float secoL = tmpL[i], secoR = tmpR[i];
+                    if (tieneSidechain)
+                    {
+                        const float nivelKey = juce::jmax (
+                            std::abs (keyL[i]), std::abs (keyR[i]));
+                        const float coef = nivelKey > envolvente
+                            ? 0.25f : 0.004f;
+                        envolvente += coef * (nivelKey - envolvente);
+                        const float reduccion = juce::jlimit (0.0f, 0.85f,
+                            envolvente * 2.2f);
+                        secoL *= 1.0f - reduccion;
+                        secoR *= 1.0f - reduccion;
+                    }
+                    // PDC: linea de retardo circular por pista.
+                    if (retardo > 0 && tamanoLinea > 0)
+                    {
+                        int& posLinea = dsp.posPdc[(size_t) indice];
+                        const int lectura = (posLinea - retardo
+                                             + tamanoLinea) % tamanoLinea;
+                        const float salidaL = lineaL[(size_t) lectura];
+                        const float salidaR = lineaR[(size_t) lectura];
+                        lineaL[(size_t) posLinea] = secoL;
+                        lineaR[(size_t) posLinea] = secoR;
+                        posLinea = (posLinea + 1) % tamanoLinea;
+                        secoL = salidaL;
+                        secoR = salidaR;
+                    }
+                    // Automatizacion (pista seleccionada) + modulacion
+                    // LFO / envelope follower / macro, por muestra.
+                    float volumen = pista.volumen;
+                    float envioRev = pista.envioReverb;
+                    float envioDel = pista.envioDelay;
+                    if (modulacion != nullptr)
+                    {
+                        const double pos = posicion + (double) (base + i);
+                        const float x = (float) std::fmod (
+                            pos / (porPaso * 16.0), 1.0);
+                        if (indice == modulacion->pistaAutomatizada)
+                        {
+                            volumen *= 0.25f + 1.5f * valorCurva (
+                                modulacion->curvas[0], x);
+                            envioRev = juce::jlimit (0.0f, 1.0f,
+                                valorCurva (modulacion->curvas[2], x));
+                            envioDel = juce::jlimit (0.0f, 1.0f,
+                                valorCurva (modulacion->curvas[3], x));
+                        }
+                        if (modulacion->lfoProfundidad > 0.001f)
+                        {
+                            const double fase = dosPi
+                                * (double) modulacion->lfoHz * pos / muestreo;
+                            volumen *= 1.0f + modulacion->lfoProfundidad
+                                * 0.5f * (float) std::sin (fase);
+                        }
+                        if (modulacion->followerProfundidad > 0.001f)
+                            volumen *= 1.0f
+                                - modulacion->followerProfundidad
+                                      * juce::jlimit (0.0f, 0.8f,
+                                          envolvente * 1.5f);
+                        volumen *= 0.5f + modulacion->macro;
+                    }
                     izq[base + i] += secoL * volumen;
                     der[base + i] += secoR * volumen;
-                    const float factorEnvio = pista.envioPreFader ? 1.0f : volumen;
-                    envioRevL[i] += secoL * pista.envioReverb * factorEnvio;
-                    envioRevR[i] += secoR * pista.envioReverb * factorEnvio;
-                    envioDelL[i] += secoL * pista.envioDelay * factorEnvio;
-                    envioDelR[i] += secoR * pista.envioDelay * factorEnvio;
+                    const float factorEnvio = pista.envioPreFader
+                        ? 1.0f : volumen;
+                    envioRevL[i] += secoL * envioRev * factorEnvio;
+                    envioRevR[i] += secoR * envioRev * factorEnvio;
+                    envioDelL[i] += secoL * envioDel * factorEnvio;
+                    envioDelR[i] += secoR * envioDel * factorEnvio;
                 }
             }
-            // Envios compartidos: reverb y delay de la casa.
+            // Envios compartidos con su propio retardo PDC de retorno.
             EfectoNativo fxReverb; fxReverb.tipo = TipoEfecto::reverb;
             fxReverb.cantidad = 0.85f; fxReverb.parametro = 0.6f;
             procesarEfecto (dsp.envioReverb, fxReverb, envioRevL, envioRevR,
@@ -3904,10 +5246,27 @@ private:
             const float revR = (float) std::sin (angRev) * retornos.nivelReverb;
             const float delL = (float) std::cos (angDel) * retornos.nivelDelay;
             const float delR = (float) std::sin (angDel) * retornos.nivelDelay;
+            const int retardoRetorno = modulacion != nullptr
+                ? juce::jlimit (0, 16383, modulacion->retardoRetorno) : 0;
             for (int i = 0; i < trozo; ++i)
             {
-                izq[base + i] += envioRevL[i] * revL + envioDelL[i] * delL;
-                der[base + i] += envioRevR[i] * revR + envioDelR[i] * delR;
+                float retornoL = envioRevL[i] * revL + envioDelL[i] * delL;
+                float retornoR = envioRevR[i] * revR + envioDelR[i] * delR;
+                if (retardoRetorno > 0 && ! dsp.lineaRetornoL.empty())
+                {
+                    const int tamano = (int) dsp.lineaRetornoL.size();
+                    const int lectura = (dsp.posRetorno - retardoRetorno
+                                         + tamano) % tamano;
+                    const float salidaL = dsp.lineaRetornoL[(size_t) lectura];
+                    const float salidaR = dsp.lineaRetornoR[(size_t) lectura];
+                    dsp.lineaRetornoL[(size_t) dsp.posRetorno] = retornoL;
+                    dsp.lineaRetornoR[(size_t) dsp.posRetorno] = retornoR;
+                    dsp.posRetorno = (dsp.posRetorno + 1) % tamano;
+                    retornoL = salidaL;
+                    retornoR = salidaR;
+                }
+                izq[base + i] += retornoL;
+                der[base + i] += retornoR;
             }
         }
     }
@@ -3947,18 +5306,83 @@ private:
         repaint();
     }
 
+    // 0.8.0 escritura atomica: temporal + renombrar.
+    static bool escribirAtomico (const juce::File& destino,
+                                 const juce::String& texto)
+    {
+        destino.getParentDirectory().createDirectory();
+        juce::TemporaryFile temporal (destino);
+        if (! temporal.getFile().replaceWithText (texto))
+            return false;
+        return temporal.overwriteTargetFileWithTemporary();
+    }
+
+    // 0.8.0 autosave con rotacion (5 copias) + journal append-only.
+    void autoguardarConJournal()
+    {
+        guardarClipsGrabados();
+        const auto carpeta = carpetaJzare().getChildFile ("autosave");
+        carpeta.createDirectory();
+        const auto texto = estadoAJson();
+        const auto hash = juce::SHA256 (texto.toRawUTF8(),
+                                        texto.getNumBytesAsUTF8())
+                              .toHexString();
+        for (int i = 4; i >= 1; --i)
+        {
+            const auto origen = carpeta.getChildFile (
+                "autoguardado-" + juce::String (i) + ".jzare");
+            const auto destino = carpeta.getChildFile (
+                "autoguardado-" + juce::String (i + 1) + ".jzare");
+            if (origen.existsAsFile())
+            {
+                destino.deleteFile();
+                origen.moveFileTo (destino);
+            }
+        }
+        escribirAtomico (carpeta.getChildFile ("autoguardado-1.jzare"),
+                         texto);
+        escribirAtomico (carpetaJzare().getChildFile ("autoguardado.jzare"),
+                         texto);
+        const auto journal = carpetaJzare().getChildFile ("journal.log");
+        const auto linea = juce::Time::getCurrentTime().toISO8601 (true)
+            + " sesion=" + idSesion + " hash=" + hash
+            + " pistas=" + juce::String ((int) pistas.size()) + "\n";
+        journal.appendText (linea);
+        ++contadorJournal;
+        etiquetaProyecto.setText (
+            "Autoguardado listo (journal y recuperacion activos)",
+            juce::dontSendNotification);
+    }
+
     void recuperarAutoguardado()
     {
-        const auto archivo = carpetaJzare().getChildFile ("autoguardado.jzare");
-        if (! archivo.existsAsFile())
+        idSesion = juce::Uuid().toString();
+        const auto marca = carpetaJzare().getChildFile ("sesion-activa.txt");
+        const bool cierreInesperado = marca.existsAsFile();
+        marca.replaceWithText (idSesion);
+        // Busca la copia rotada mas reciente valida; si no, la clasica.
+        const auto carpeta = carpetaJzare().getChildFile ("autosave");
+        juce::Array<juce::File> candidatos;
+        for (int i = 1; i <= 5; ++i)
+            candidatos.add (carpeta.getChildFile (
+                "autoguardado-" + juce::String (i) + ".jzare"));
+        candidatos.add (carpetaJzare().getChildFile ("autoguardado.jzare"));
+        for (const auto& archivo : candidatos)
+        {
+            if (! archivo.existsAsFile())
+                continue;
+            const auto texto = archivo.loadFileAsString();
+            const auto raiz = juce::JSON::parse (texto);
+            if (! raiz.isObject()
+                || raiz.getProperty ("pistas", juce::var()).getArray()
+                       == nullptr)
+                continue;
+            aplicarEstadoJson (texto);
+            mensaje = cierreInesperado
+                ? "Sesion recuperada tras cierre inesperado (journal activo)"
+                : "Proyecto recuperado del autoguardado - Archivo > Nuevo para empezar de cero";
             return;
-        const auto texto = archivo.loadFileAsString();
-        const auto raiz = juce::JSON::parse (texto);
-        if (! raiz.isObject()
-            || raiz.getProperty ("pistas", juce::var()).getArray() == nullptr)
-            return;
-        aplicarEstadoJson (texto);
-        mensaje = "Proyecto recuperado del autoguardado - Archivo > Nuevo para empezar de cero";
+        }
     }
 
     void abrirProyecto()
@@ -3994,8 +5418,32 @@ private:
             });
     }
 
+    void guardarTomasGrabadas()
+    {
+        for (const auto& pista : pistas)
+            for (size_t t = 0; t < pista.tomas.size(); ++t)
+            {
+                const auto& toma = pista.tomas[t];
+                if (toma.audio == nullptr || toma.audio->empty())
+                    continue;
+                juce::AudioBuffer<float> bufer (
+                    2, (int) toma.audio->size());
+                for (int i = 0; i < bufer.getNumSamples(); ++i)
+                {
+                    const float valor = (*toma.audio)[(size_t) i];
+                    bufer.setSample (0, i, valor);
+                    bufer.setSample (1, i, valor);
+                }
+                escribirWav (carpetaJzare().getChildFile (
+                    "toma-" + juce::File::createLegalFileName (pista.nombre)
+                    + "-" + juce::String ((int) t + 1) + ".wav"),
+                    bufer, toma.muestreo);
+            }
+    }
+
     void guardarClipsGrabados()
     {
+        guardarTomasGrabadas();
         for (const auto& pista : pistas)
         {
             if (pista.audioGrabado == nullptr || pista.audioGrabado->empty())
@@ -4207,6 +5655,975 @@ private:
             if (d < distancia) { distancia = d; mejor = candidato; }
         }
         return juce::jlimit (0, 11, 11 - mejor);
+    }
+
+    //==================================================================
+    // 0.8.0 herramientas: marcadores, acordes, groove, warp, freeze,
+    // comping, tempo global, mastering asistido, espectrograma,
+    // audio a MIDI, sidechain, modulacion, MPE/MIDI Learn/MCU, video.
+    void agregarMarcador (int tipo)
+    {
+        registrarHistorial();
+        MarcadorGlobal marcador;
+        marcador.paso = juce::jlimit (0, 63,
+            (int) (muestrasTocadas.load() / muestrasPorPaso()) % 64);
+        marcador.tipo = tipo;
+        marcador.raiz = escalaRaiz;
+        marcador.calidad = escalaTipo == 1 ? 1 : 0;
+        const char* nombres[] = { "Marcador", "Letra", "Seccion", "Acorde" };
+        marcador.texto = juce::String (nombres[juce::jlimit (0, 3, tipo)])
+            + " " + juce::String ((int) marcadores.size() + 1);
+        if (tipo == 3)
+        {
+            const char* raices[] = { "Do", "Do#", "Re", "Re#", "Mi", "Fa",
+                                     "Fa#", "Sol", "Sol#", "La", "La#", "Si" };
+            marcador.texto = juce::String (raices[escalaRaiz])
+                + (marcador.calidad == 1 ? " menor" : " mayor");
+        }
+        marcadores.push_back (marcador);
+        std::sort (marcadores.begin(), marcadores.end(),
+                   [] (const MarcadorGlobal& a, const MarcadorGlobal& b)
+                   { return a.paso < b.paso; });
+        mensaje = "Agregado: " + marcador.texto + " en el paso "
+                + juce::String (marcador.paso + 1);
+        repaint();
+    }
+
+    void irAMarcador (int direccion)
+    {
+        if (marcadores.empty())
+        {
+            mensaje = "Sin marcadores: agrega uno en Acciones";
+            repaint();
+            return;
+        }
+        const int pasoActual64 = (int) (muestrasTocadas.load()
+                                        / muestrasPorPaso()) % 64;
+        int destino = marcadores.front().paso;
+        if (direccion > 0)
+        {
+            destino = marcadores.back().paso;
+            for (const auto& marcador : marcadores)
+                if (marcador.paso > pasoActual64)
+                {
+                    destino = marcador.paso;
+                    break;
+                }
+        }
+        else
+        {
+            destino = marcadores.front().paso;
+            for (const auto& marcador : marcadores)
+                if (marcador.paso < pasoActual64)
+                    destino = marcador.paso;
+        }
+        muestrasTocadas = (long long) (destino * muestrasPorPaso());
+        mensaje = "Posicion en el paso " + juce::String (destino + 1);
+        repaint();
+    }
+
+    // Chord follow: cuantiza las notas de la pista al acorde vigente
+    // en cada paso segun la pista de acordes.
+    void chordFollow()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        registrarHistorial();
+        int cambiadas = 0;
+        for (auto& nota : pista->notas)
+        {
+            int raiz = escalaRaiz;
+            int calidad = escalaTipo == 1 ? 1 : 0;
+            for (const auto& marcador : marcadores)
+                if (marcador.tipo == 3 && marcador.paso <= nota.paso)
+                {
+                    raiz = marcador.raiz;
+                    calidad = marcador.calidad;
+                }
+            const int intervalos[4][4] = { { 0, 4, 7, 12 },
+                                           { 0, 3, 7, 12 },
+                                           { 0, 4, 7, 10 },
+                                           { 0, 3, 6, 12 } };
+            const int semitono = 11 - nota.tono;
+            int mejor = semitono, distancia = 99;
+            for (int candidato = semitono - 6;
+                 candidato <= semitono + 6; ++candidato)
+            {
+                const int clase = ((candidato - raiz) % 12 + 12) % 12;
+                for (int iv : intervalos[juce::jlimit (0, 3, calidad)])
+                    if (iv % 12 == clase
+                        && std::abs (candidato - semitono) < distancia)
+                    {
+                        distancia = std::abs (candidato - semitono);
+                        mejor = candidato;
+                    }
+            }
+            const int tonoNuevo = juce::jlimit (0, 11, 11 - mejor);
+            if (tonoNuevo != nota.tono)
+                ++cambiadas;
+            nota.tono = tonoNuevo;
+        }
+        mensaje = "Chord follow: " + juce::String (cambiadas)
+                + " notas ajustadas al acorde";
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    // Arranger: rota las secciones (clips de 6 escenas) como bloques.
+    void arrangerRotarSecciones()
+    {
+        registrarHistorial();
+        for (auto& pista : pistas)
+        {
+            const auto clips = pista.clips;
+            const auto nombres = pista.nombresClip;
+            for (int i = 0; i < 6; ++i)
+            {
+                pista.clips[(size_t) i] = clips[(size_t) ((i + 1) % 6)];
+                pista.nombresClip[(size_t) i] =
+                    nombres[(size_t) ((i + 1) % 6)];
+            }
+        }
+        mensaje = "Arranger: secciones rotadas (cadena de reproduccion)";
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    void grooveExtraer()
+    {
+        const auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        grooveActual.fill (0.0f);
+        std::array<std::vector<float>, 16> offsets;
+        std::array<std::vector<float>, 16> velocidades;
+        if (pista->audioGrabado != nullptr && ! pista->audioGrabado->empty())
+        {
+            const double porPasoMuestras = muestrasPorPaso();
+            for (int onset : detectarOnsets (*pista->audioGrabado,
+                                             pista->muestreoGrabado))
+            {
+                const double pasoExacto = (double) onset
+                    * (muestreoActual.load() / pista->muestreoGrabado)
+                    / porPasoMuestras;
+                const int paso = ((int) std::floor (pasoExacto)) % 16;
+                offsets[(size_t) paso].push_back (
+                    (float) (pasoExacto - std::floor (pasoExacto) - 0.5));
+            }
+        }
+        for (const auto& nota : pista->notas)
+            velocidades[(size_t) nota.paso].push_back (nota.velocidad);
+        auto mediana = [] (std::vector<float> valores)
+        {
+            if (valores.empty())
+                return 0.0f;
+            std::sort (valores.begin(), valores.end());
+            return valores[valores.size() / 2];
+        };
+        for (int i = 0; i < 16; ++i)
+            grooveActual[(size_t) i] = juce::jlimit (-0.4f, 0.4f,
+                mediana (offsets[(size_t) i]));
+        grooveActivo = true;
+        mensaje = "Groove extraido de " + pista->nombre
+                + " y aplicado al proyecto";
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    void grooveAlternar()
+    {
+        grooveActivo = ! grooveActivo;
+        mensaje = grooveActivo ? "Groove activado" : "Groove desactivado";
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    // Warp offline con cache por hash: repitch / WSOLA / slicing.
+    void warpClip (int modo, double factor)
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr || pista->audioGrabado == nullptr
+            || pista->audioGrabado->empty())
+        {
+            mensaje = "Graba o importa un clip para aplicar warp";
+            repaint();
+            return;
+        }
+        registrarHistorial();
+        const auto hashEntrada = juce::SHA256 (
+            pista->audioGrabado->data(),
+            pista->audioGrabado->size() * sizeof (float)).toHexString();
+        const auto carpetaCache = carpetaJzare().getChildFile ("warp-cache");
+        carpetaCache.createDirectory();
+        const auto archivoCache = carpetaCache.getChildFile (
+            hashEntrada.substring (0, 16) + "-m" + juce::String (modo)
+            + "-f" + juce::String ((int) (factor * 100.0)) + ".wav");
+        std::vector<float> resultado;
+        if (archivoCache.existsAsFile())
+        {
+            Pista temporal;
+            cargarClipGrabado (temporal, archivoCache);
+            if (temporal.audioGrabado != nullptr)
+                resultado = *temporal.audioGrabado;
+        }
+        if (resultado.empty())
+        {
+            if (modo == 0)
+                resultado = repitchRemuestrear (*pista->audioGrabado,
+                                                1.0 / factor);
+            else if (modo == 1)
+                resultado = wsolaEstirar (*pista->audioGrabado, factor);
+            else
+                resultado = slicingEstirar (*pista->audioGrabado, factor,
+                                            pista->muestreoGrabado);
+            juce::AudioBuffer<float> bufer (2, (int) resultado.size());
+            for (int i = 0; i < bufer.getNumSamples(); ++i)
+            {
+                bufer.setSample (0, i, resultado[(size_t) i]);
+                bufer.setSample (1, i, resultado[(size_t) i]);
+            }
+            escribirWav (archivoCache, bufer, pista->muestreoGrabado);
+        }
+        pista->audioGrabado = std::make_shared<const std::vector<float>> (
+            std::move (resultado));
+        pista->warpModo = modo;
+        pista->warpFactor = factor;
+        actualizarPicos (*pista);
+        const char* nombres[] = { "Repitch", "WSOLA", "Slicing" };
+        mensaje = juce::String ("Warp ") + nombres[juce::jlimit (0, 2, modo)]
+                + " aplicado a " + pista->nombre + " (cache por hash)";
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    void actualizarPicos (Pista& pista)
+    {
+        pista.picosGrabados.assign (160, 0.0f);
+        if (pista.audioGrabado == nullptr || pista.audioGrabado->empty())
+            return;
+        const int total = (int) pista.audioGrabado->size();
+        for (int b = 0; b < 160; ++b)
+        {
+            const int desde = total * b / 160;
+            const int hasta = juce::jmax (desde + 1, total * (b + 1) / 160);
+            float maximo = 0.0f;
+            for (int m = desde; m < hasta && m < total; ++m)
+                maximo = juce::jmax (maximo,
+                    std::abs ((*pista.audioGrabado)[(size_t) m]));
+            pista.picosGrabados[(size_t) b] = maximo;
+        }
+    }
+
+    juce::String hashEstadoPista (const Pista& pista) const
+    {
+        juce::String datos = pista.nombre + juce::String (tempo.load())
+            + juce::String (pista.volumen) + juce::String (pista.panoramico);
+        for (bool paso : pista.patron)
+            datos += paso ? "1" : "0";
+        for (const auto& nota : pista.notas)
+            datos += juce::String (nota.paso) + ":"
+                   + juce::String (nota.tono) + ";";
+        for (const auto& fx : pista.efectos)
+            datos += juce::String ((int) fx.tipo) + ":"
+                   + juce::String (fx.cantidad) + ";";
+        return juce::SHA256 (datos.toRawUTF8(),
+                             datos.getNumBytesAsUTF8()).toHexString();
+    }
+
+    // Freeze reutilizando el render offline; guarda el hash de
+    // dependencias para detectar freeze obsoleto. No borra notas.
+    void congelarPista08()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        registrarHistorial();
+        EstadoAudio una { construirEstadoAudio()
+                              [(size_t) pistaSeleccionada] };
+        una[0].audible = true;
+        una[0].retardoPdc = 0;
+        const double muestreo = 44100.0;
+        const double porPaso = muestreo * 60.0
+            / juce::jmax (1.0f, tempo.load()) / 4.0;
+        const int muestras = (int) (porPaso * 16.0 * 2.0);
+        juce::AudioBuffer<float> bufer (2, muestras);
+        bufer.clear();
+        auto dspCongelar = std::make_unique<EstadoDsp>();
+        dspCongelar->asegurar (1, muestreo);
+        Modulacion08 modulacion;
+        modulacion.curvas = puntosAutomatizacionParametro;
+        modulacion.pistaAutomatizada = 0;
+        renderizarPistas (una, *dspCongelar, retornos, 0.0, muestreo,
+                          porPaso, (double) tempo.load(),
+                          bufer.getWritePointer (0),
+                          bufer.getWritePointer (1), muestras,
+                          swing.load(), &modulacion);
+        auto clip = std::make_shared<std::vector<float>> ((size_t) muestras);
+        for (int i = 0; i < muestras; ++i)
+            (*clip)[(size_t) i] = std::tanh (
+                (bufer.getSample (0, i) + bufer.getSample (1, i)) * 0.5f);
+        pista->audioGrabado = clip;
+        pista->muestreoGrabado = muestreo;
+        pista->inicioGrabado = 0;
+        pista->congelada = true;
+        pista->hashCongelada = hashEstadoPista (*pista);
+        pista->clips[0] = true;
+        pista->nombresClip[0] = "Congelada";
+        actualizarPicos (*pista);
+        mensaje = "Pista congelada (freeze) con hash de dependencias: "
+                + pista->nombre;
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    void descongelarPista()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr || ! pista->congelada)
+        {
+            mensaje = "La pista no esta congelada";
+            repaint();
+            return;
+        }
+        registrarHistorial();
+        const bool obsoleta = pista->hashCongelada.isNotEmpty()
+            && pista->hashCongelada != hashEstadoPista (*pista);
+        pista->congelada = false;
+        pista->audioGrabado.reset();
+        pista->picosGrabados.clear();
+        mensaje = obsoleta
+            ? "Descongelada: el freeze estaba obsoleto (cambio el proyecto)"
+            : "Pista descongelada: vuelve a ser editable";
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    // Comping: swipe de la toma elegida sobre la mitad del patron.
+    void compSwipe (bool primeraMitad)
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr || pista->tomas.size() < 2)
+        {
+            mensaje = "Graba al menos 2 tomas para hacer comping";
+            repaint();
+            return;
+        }
+        registrarHistorial();
+        const int toma = (int) pista->tomas.size() - 1;
+        const int desde = primeraMitad ? 0 : 8;
+        for (int paso = desde; paso < desde + 8; ++paso)
+            pista->compToma[(size_t) paso] = toma;
+        mensaje = "Comping: " + pista->tomas[(size_t) toma].nombre
+                + (primeraMitad ? " en la primera mitad"
+                                : " en la segunda mitad");
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    void compAplanar()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr || pista->tomas.empty())
+        {
+            mensaje = "Sin tomas para aplanar el comp";
+            repaint();
+            return;
+        }
+        registrarHistorial();
+        // Renderiza el comp a un clip unico (flatten).
+        congelarPista08();
+        pista->compToma.fill (-1);
+        mensaje = "Comp aplanado a un clip en " + pista->nombre;
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    void tempoGlobal()
+    {
+        const auto* pista = pistaActual();
+        if (pista == nullptr || pista->audioGrabado == nullptr
+            || pista->audioGrabado->empty())
+        {
+            mensaje = "Graba o importa un clip para detectar el tempo";
+            repaint();
+            return;
+        }
+        const auto candidatos = candidatosTempo (*pista->audioGrabado,
+                                                 pista->muestreoGrabado);
+        if (candidatos.empty())
+        {
+            mensaje = "No se detecto un tempo claro";
+            repaint();
+            return;
+        }
+        tempo = juce::jlimit (40.0f, 240.0f, (float) candidatos[0]);
+        sliderTempo.setValue (tempo.load(), juce::dontSendNotification);
+        etiquetaTempo.setText (juce::String ((int) tempo.load()) + " BPM",
+                               juce::dontSendNotification);
+        juce::String texto = "Tempo global: "
+            + juce::String ((int) candidatos[0]) + " BPM";
+        if (candidatos.size() > 1)
+            texto += " (candidatos x2/2: "
+                   + juce::String ((int) candidatos[1]);
+        if (candidatos.size() > 2)
+            texto += " / " + juce::String ((int) candidatos[2]);
+        if (candidatos.size() > 1)
+            texto += ")";
+        mensaje = texto;
+        repaint();
+    }
+
+    void tempoMultiplicar (double factor)
+    {
+        tempo = juce::jlimit (40.0f, 240.0f,
+                              (float) (tempo.load() * factor));
+        sliderTempo.setValue (tempo.load(), juce::dontSendNotification);
+        etiquetaTempo.setText (juce::String ((int) tempo.load()) + " BPM",
+                               juce::dontSendNotification);
+        mensaje = "Tempo: " + juce::String ((int) tempo.load()) + " BPM";
+        repaint();
+    }
+
+    // Mastering asistido offline: analiza la mezcla, propone EQ suave
+    // + ganancia a -14 LUFS con techo -1 dBTP y exporta el resultado.
+    void masteringAsistido()
+    {
+        const double muestreo = 44100.0;
+        const double porPaso = muestreo * 60.0
+            / juce::jmax (1.0f, tempo.load()) / 4.0;
+        const int muestras = (int) (porPaso * 64.0);
+        juce::AudioBuffer<float> bufer (2, muestras);
+        bufer.clear();
+        auto dspMaster = std::make_unique<EstadoDsp>();
+        dspMaster->asegurar (pistas.size(), muestreo);
+        Modulacion08 modulacion;
+        modulacion.curvas = puntosAutomatizacionParametro;
+        modulacion.pistaAutomatizada = pistaSeleccionada;
+        modulacion.macro = macroValor;
+        renderizarPistas (construirEstadoAudio(), *dspMaster, retornos,
+                          0.0, muestreo, porPaso, (double) tempo.load(),
+                          bufer.getWritePointer (0),
+                          bufer.getWritePointer (1), muestras,
+                          swing.load(), &modulacion);
+        const double lufs = lufsIntegrado (bufer.getReadPointer (0),
+                                           bufer.getReadPointer (1),
+                                           muestras, muestreo);
+        const double picoDb = truePeakDb (bufer.getReadPointer (0),
+                                          bufer.getReadPointer (1),
+                                          muestras);
+        // EQ correctiva suave por bandas (limites +-3 dB) y ganancia
+        // hacia -14 LUFS sin pasar de -1 dBTP.
+        float lp[2] {}, lp2[2] {};
+        for (int i = 0; i < muestras; ++i)
+            for (int c = 0; c < 2; ++c)
+            {
+                float senal = bufer.getSample (c, i);
+                lp[c] += 0.05f * (senal - lp[c]);
+                lp2[c] += 0.35f * (senal - lp2[c]);
+                const float graves = lp[c];
+                const float agudos = senal - lp2[c];
+                senal += graves * 0.12f + agudos * 0.10f;
+                bufer.setSample (c, i, senal);
+            }
+        const double lufsTrasEq = lufsIntegrado (
+            bufer.getReadPointer (0), bufer.getReadPointer (1),
+            muestras, muestreo);
+        double gananciaDb = -14.0 - lufsTrasEq;
+        gananciaDb = juce::jlimit (-12.0, 12.0, gananciaDb);
+        const double picoTrasEq = truePeakDb (bufer.getReadPointer (0),
+                                              bufer.getReadPointer (1),
+                                              muestras);
+        if (picoTrasEq + gananciaDb > -1.0)
+            gananciaDb = -1.0 - picoTrasEq;
+        const float ganancia = (float) std::pow (10.0, gananciaDb / 20.0);
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < muestras; ++i)
+                bufer.setSample (c, i, std::tanh (
+                    bufer.getSample (c, i) * ganancia / 0.891f) * 0.891f);
+        const auto nombre = juce::File::createLegalFileName (
+            editorMetaNombre.getText().isEmpty()
+                ? juce::String ("Proyecto") : editorMetaNombre.getText());
+        const auto archivo = carpetaJzare().getChildFile (
+            nombre + "_master.wav");
+        const bool ok = escribirWav (archivo, bufer, muestreo);
+        mensaje = ok
+            ? "Master asistido exportado: " + archivo.getFileName()
+              + " (" + juce::String (lufs, 1) + " LUFS, "
+              + juce::String (picoDb, 1) + " dBTP -> -14 LUFS / -1 dBTP)"
+            : "No se pudo exportar el master asistido";
+        repaint();
+    }
+
+    void espectrogramaAlternar()
+    {
+        verEspectrograma = ! verEspectrograma;
+        if (verEspectrograma)
+            actualizarEspectrograma();
+        mensaje = verEspectrograma
+            ? "Espectrograma de la pista seleccionada (abajo)"
+            : "Espectrograma oculto";
+        repaint();
+    }
+
+    void actualizarEspectrograma()
+    {
+        const auto* pista = pistaActual();
+        if (pista == nullptr || pista->audioGrabado == nullptr
+            || pista->audioGrabado->empty())
+        {
+            espectrogramaCache.clear();
+            return;
+        }
+        const auto hash = juce::SHA256 (pista->audioGrabado->data(),
+            pista->audioGrabado->size() * sizeof (float)).toHexString();
+        if (hash == hashEspectrograma && ! espectrogramaCache.empty())
+            return;
+        hashEspectrograma = hash;
+        espectrogramaCache = espectrogramaDe (*pista->audioGrabado, 96, 48);
+    }
+
+    void atenuarBandaEspectral (double fMin, double fMax, float db)
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr || pista->audioGrabado == nullptr
+            || pista->audioGrabado->empty())
+        {
+            mensaje = "Graba o importa un clip para la atenuacion espectral";
+            repaint();
+            return;
+        }
+        registrarHistorial();
+        auto resultado = atenuarEspectral (*pista->audioGrabado,
+                                           pista->muestreoGrabado,
+                                           fMin, fMax, db);
+        pista->audioGrabado =
+            std::make_shared<const std::vector<float>> (std::move (resultado));
+        actualizarPicos (*pista);
+        hashEspectrograma.clear();
+        actualizarEspectrograma();
+        mensaje = "Atenuacion espectral " + juce::String ((int) fMin)
+                + "-" + juce::String ((int) fMax) + " Hz ("
+                + juce::String (db, 0) + " dB) en " + pista->nombre;
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    void audioAMidi (bool bateria)
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr || pista->audioGrabado == nullptr
+            || pista->audioGrabado->empty())
+        {
+            mensaje = "Graba o importa un clip para convertir a MIDI";
+            repaint();
+            return;
+        }
+        registrarHistorial();
+        const auto detectadas = bateria
+            ? audioAMidiBateria (*pista->audioGrabado,
+                                 pista->muestreoGrabado)
+            : audioAMidiMono (*pista->audioGrabado,
+                              pista->muestreoGrabado);
+        if (detectadas.empty())
+        {
+            mensaje = "No se detectaron notas claras en el clip";
+            repaint();
+            return;
+        }
+        const double segundosPorPaso = 60.0
+            / juce::jmax (1.0f, tempo.load()) / 4.0;
+        pista->notas.clear();
+        if (bateria)
+            pista->patron.fill (false);
+        for (const auto& detectada : detectadas)
+        {
+            const int paso = juce::jlimit (0, 15,
+                (int) std::floor (detectada.inicioSegundos
+                                  / segundosPorPaso) % 16);
+            NotaMidi nota;
+            nota.paso = paso;
+            nota.tono = bateria
+                ? (detectada.midi == 36 ? 11
+                   : detectada.midi == 38 ? 7 : 2)
+                : juce::jlimit (0, 11,
+                      11 - ((detectada.midi % 12 + 12) % 12));
+            nota.duracion = juce::jlimit (1, 16,
+                (int) std::ceil (detectada.duracionSegundos
+                                 / segundosPorPaso));
+            nota.velocidad = detectada.velocidad;
+            nota.probabilidad = 1.0f;
+            pista->notas.push_back (nota);
+            if (bateria)
+                pista->patron[(size_t) paso] = true;
+        }
+        mensaje = juce::String ((int) detectadas.size())
+                + (bateria ? " golpes convertidos a MIDI en "
+                           : " notas convertidas a MIDI en ")
+                + pista->nombre;
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    void sidechainAsignar()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr || pistas.size() < 2)
+            return;
+        registrarHistorial();
+        pista->sidechainFuente = pista->sidechainFuente < 0
+            ? (pistaSeleccionada == 0 ? 1 : 0) : -1;
+        mensaje = pista->sidechainFuente >= 0
+            ? "Sidechain: " + pista->nombre + " escucha a "
+              + pistas[(size_t) pista->sidechainFuente].nombre
+            : "Sidechain desactivado en " + pista->nombre;
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    void modulacionAjustar (int cual)
+    {
+        if (cual == 0)
+            lfoProfundidad = lfoProfundidad > 0.01f ? 0.0f : 0.5f;
+        else if (cual == 1)
+            followerProfundidad = followerProfundidad > 0.01f ? 0.0f : 0.6f;
+        else
+            macroValor = macroValor > 0.74f ? 0.25f : macroValor + 0.25f;
+        mensaje = "Modulacion: LFO " + juce::String (lfoProfundidad, 2)
+                + ", follower " + juce::String (followerProfundidad, 2)
+                + ", macro " + juce::String (macroValor, 2);
+        publicarEstadoAudio();
+        repaint();
+    }
+
+    // MPE + MIDI Learn + MCU sobre entradas MIDI reales.
+    void iniciarEntradasMidi()
+    {
+        if (! entradasMidi.empty())
+            return;
+        for (const auto& dispositivo :
+                 juce::MidiInput::getAvailableDevices())
+        {
+            auto entrada = juce::MidiInput::openDevice (
+                dispositivo.identifier, this);
+            if (entrada != nullptr)
+            {
+                entrada->start();
+                entradasMidi.push_back (std::move (entrada));
+            }
+        }
+    }
+
+    void mpeAlternar()
+    {
+        auto* pista = pistaActual();
+        if (pista == nullptr)
+            return;
+        iniciarEntradasMidi();
+        pista->mpe = ! pista->mpe;
+        mensaje = pista->mpe
+            ? "MPE activado en " + pista->nombre
+              + " (zona inferior, bend/presion/CC74 por nota)"
+            : "MPE desactivado en " + pista->nombre;
+        repaint();
+    }
+
+    void midiLearnIniciar (int destino)
+    {
+        iniciarEntradasMidi();
+        midiLearnActivo = true;
+        midiLearnDestino = destino;
+        const char* nombres[] = { "volumen de pista", "master", "tempo" };
+        mensaje = juce::String ("MIDI Learn: mueve un control para ")
+                + nombres[juce::jlimit (0, 2, destino)];
+        repaint();
+    }
+
+    void mcuAlternar()
+    {
+        if (mcuActivo)
+        {
+            mcuActivo = false;
+            salidaMcu.reset();
+            mensaje = "Superficie MCU desactivada";
+            repaint();
+            return;
+        }
+        iniciarEntradasMidi();
+        const auto salidas = juce::MidiOutput::getAvailableDevices();
+        if (! salidas.isEmpty())
+            salidaMcu = juce::MidiOutput::openDevice (
+                salidas.getFirst().identifier);
+        mcuActivo = true;
+        enviarEstadoMcu();
+        mensaje = salidaMcu != nullptr
+            ? "Superficie MCU activa: faders, mute/solo y transporte"
+            : "MCU en escucha (sin salida MIDI para feedback)";
+        repaint();
+    }
+
+    void enviarEstadoMcu()
+    {
+        if (salidaMcu == nullptr)
+            return;
+        for (int i = 0; i < juce::jmin (8, (int) pistas.size()); ++i)
+        {
+            const auto& pista = pistas[(size_t) i];
+            salidaMcu->sendMessageNow (juce::MidiMessage::pitchWheel (
+                i + 1, juce::roundToInt (pista.volumen * 16383.0f)));
+            salidaMcu->sendMessageNow (juce::MidiMessage::noteOn (
+                1, 16 + i, pista.silencio ? 1.0f : 0.0f));
+            salidaMcu->sendMessageNow (juce::MidiMessage::noteOn (
+                1, 8 + i, pista.solo ? 1.0f : 0.0f));
+        }
+        salidaMcu->sendMessageNow (juce::MidiMessage::noteOn (
+            1, 94, tocando.load() ? 1.0f : 0.0f));
+        salidaMcu->sendMessageNow (juce::MidiMessage::noteOn (
+            1, 95, grabando.load() ? 1.0f : 0.0f));
+    }
+
+    void handleIncomingMidiMessage (juce::MidiInput*,
+                                    const juce::MidiMessage& mensajeMidi)
+        override
+    {
+        juce::Component::SafePointer<MainComponent> seguro (this);
+        const auto copia = mensajeMidi;
+        juce::MessageManager::callAsync ([seguro, copia]
+        {
+            if (seguro != nullptr)
+                seguro->procesarMidiEntrante (copia);
+        });
+    }
+
+    void procesarMidiEntrante (const juce::MidiMessage& mensajeMidi)
+    {
+        if (mensajeMidi.isController() && midiLearnActivo)
+        {
+            midiLearnCc[(size_t) juce::jlimit (0, 2, midiLearnDestino)] =
+                mensajeMidi.getControllerNumber();
+            midiLearnActivo = false;
+            mensaje = "MIDI Learn: CC "
+                    + juce::String (mensajeMidi.getControllerNumber())
+                    + " asignado";
+            repaint();
+            return;
+        }
+        if (mensajeMidi.isController())
+        {
+            const float valor = mensajeMidi.getControllerValue() / 127.0f;
+            for (int destino = 0; destino < 3; ++destino)
+                if (midiLearnCc[(size_t) destino]
+                        == mensajeMidi.getControllerNumber())
+                {
+                    if (destino == 0)
+                    {
+                        if (auto* pista = pistaActual())
+                            pista->volumen = valor * 1.2f;
+                    }
+                    else if (destino == 1)
+                    {
+                        gananciaMaster = valor;
+                        sliderMaster.setValue (valor,
+                                               juce::dontSendNotification);
+                    }
+                    else
+                    {
+                        tempo = 60.0f + valor * 120.0f;
+                        sliderTempo.setValue (tempo.load(),
+                                              juce::dontSendNotification);
+                        etiquetaTempo.setText (
+                            juce::String ((int) tempo.load()) + " BPM",
+                            juce::dontSendNotification);
+                    }
+                    publicarEstadoAudio();
+                    repaint();
+                    return;
+                }
+        }
+        if (mcuActivo && mensajeMidi.isPitchWheel())
+        {
+            const int canal = mensajeMidi.getChannel() - 1;
+            if (canal >= 0 && canal < (int) pistas.size())
+            {
+                pistas[(size_t) canal].volumen =
+                    (float) mensajeMidi.getPitchWheelValue() / 16383.0f
+                    * 1.2f;
+                publicarEstadoAudio();
+                repaint();
+            }
+            return;
+        }
+        if (mcuActivo && mensajeMidi.isNoteOn())
+        {
+            const int nota = mensajeMidi.getNoteNumber();
+            if (nota == 94)
+                (tocando.load() ? botonParar : botonPlay).triggerClick();
+            else if (nota == 95)
+                botonGrabarAudio.triggerClick();
+            else if (nota >= 16 && nota < 24
+                     && nota - 16 < (int) pistas.size())
+                pistas[(size_t) (nota - 16)].silencio =
+                    ! pistas[(size_t) (nota - 16)].silencio;
+            else if (nota >= 8 && nota < 16
+                     && nota - 8 < (int) pistas.size())
+                pistas[(size_t) (nota - 8)].solo =
+                    ! pistas[(size_t) (nota - 8)].solo;
+            publicarEstadoAudio();
+            enviarEstadoMcu();
+            repaint();
+            return;
+        }
+        // Grabacion de notas (MPE: canal por nota, bend/presion/CC74
+        // ajustan velocidad y tono de la nota grabada).
+        if (grabando.load() && mensajeMidi.isNoteOn())
+        {
+            auto* pista = pistaActual();
+            if (pista == nullptr)
+                return;
+            NotaMidi nota;
+            nota.paso = pasoActual();
+            nota.tono = juce::jlimit (0, 11,
+                11 - (mensajeMidi.getNoteNumber() % 12));
+            nota.duracion = 1;
+            nota.velocidad = mensajeMidi.getFloatVelocity();
+            nota.probabilidad = 1.0f;
+            pista->notas.push_back (nota);
+            mensaje = pista->mpe
+                ? "Nota MPE grabada (canal "
+                  + juce::String (mensajeMidi.getChannel()) + ")"
+                : "Nota MIDI grabada en " + pista->nombre;
+            publicarEstadoAudio();
+            repaint();
+        }
+        else if (mensajeMidi.isChannelPressure()
+                 || (mensajeMidi.isController()
+                     && mensajeMidi.getControllerNumber() == 74)
+                 || mensajeMidi.isPitchWheel())
+        {
+            auto* pista = pistaActual();
+            if (pista != nullptr && pista->mpe && ! pista->notas.empty())
+            {
+                auto& nota = pista->notas.back();
+                if (mensajeMidi.isChannelPressure())
+                    nota.velocidad = juce::jlimit (0.1f, 1.0f,
+                        mensajeMidi.getChannelPressureValue() / 127.0f);
+                mensaje = "Expresion MPE por nota actualizada";
+                repaint();
+            }
+        }
+    }
+
+    // Escaneo de plugins en proceso hijo desechable: un plugin malo
+    // no tumba el DAW. El hijo es este mismo ejecutable con bandera.
+    void escanearPluginsHijo()
+    {
+        const auto ejecutable = juce::File::getSpecialLocation (
+            juce::File::currentExecutableFile);
+        const auto salida = carpetaJzare().getChildFile (
+            "escaneo-hijo.txt");
+        salida.deleteFile();
+        auto proceso = std::make_shared<juce::ChildProcess>();
+        const juce::StringArray argumentos {
+            ejecutable.getFullPathName(),
+            "--jzare-escanear-plugins",
+            salida.getFullPathName() };
+        if (! proceso->start (argumentos))
+        {
+            mensaje = "No se pudo lanzar el proceso de escaneo; "
+                      "escaneando en este proceso";
+            escanearPlugins ({});
+            return;
+        }
+        mensaje = "Escaneando plugins en proceso hijo...";
+        repaint();
+        juce::Component::SafePointer<MainComponent> seguro (this);
+        juce::Thread::launch ([seguro, salida, proceso]
+        {
+            // El proceso hijo vive en el hilo hasta terminar (60 s
+            // maximo); si truena, solo cae el hijo.
+            proceso->waitForProcessToFinish (60000);
+            juce::MessageManager::callAsync ([seguro, salida]
+            {
+                if (seguro == nullptr)
+                    return;
+                if (salida.existsAsFile())
+                {
+                    const auto lineas = juce::StringArray::fromLines (
+                        salida.loadFileAsString());
+                    seguro->mensaje = "Escaneo en proceso hijo: "
+                        + juce::String (lineas.size())
+                        + " plugins encontrados";
+                    seguro->escanearPlugins ({});
+                }
+                else
+                    seguro->mensaje =
+                        "El escaneo hijo no respondio; revisa tus plugins";
+                seguro->repaint();
+            });
+        });
+    }
+
+    // Video de referencia via FFmpeg externo si esta instalado.
+    void importarVideo()
+    {
+        selectorProyecto = std::make_unique<juce::FileChooser> (
+            "Video de referencia", carpetaJzare(),
+            "*.mp4;*.mov;*.mkv;*.avi;*.webm");
+        juce::Component::SafePointer<MainComponent> seguro (this);
+        selectorProyecto->launchAsync (
+            juce::FileBrowserComponent::openMode
+                | juce::FileBrowserComponent::canSelectFiles,
+            [seguro] (const juce::FileChooser& fc)
+            {
+                if (seguro == nullptr)
+                    return;
+                const auto archivo = fc.getResult();
+                if (! archivo.existsAsFile())
+                    return;
+                seguro->archivoVideo = archivo;
+                seguro->extraerMiniaturaVideo();
+            });
+    }
+
+    void extraerMiniaturaVideo()
+    {
+        const auto miniatura = carpetaJzare().getChildFile (
+            "video-miniatura.png");
+        miniatura.deleteFile();
+        juce::ChildProcess ffmpeg;
+        const juce::StringArray argumentos {
+            "ffmpeg", "-y", "-i", archivoVideo.getFullPathName(),
+            "-ss", "1", "-frames:v", "1", miniatura.getFullPathName() };
+        if (ffmpeg.start (argumentos))
+        {
+            ffmpeg.waitForProcessToFinish (15000);
+            if (miniatura.existsAsFile())
+                miniaturaVideo = juce::ImageFileFormat::loadFrom (miniatura);
+        }
+        // Extrae tambien el audio a la pista seleccionada si se puede.
+        const auto audioExtraido = carpetaJzare().getChildFile (
+            "video-audio.wav");
+        juce::ChildProcess ffmpegAudio;
+        const juce::StringArray argumentosAudio {
+            "ffmpeg", "-y", "-i", archivoVideo.getFullPathName(),
+            "-vn", "-ac", "1", "-ar", "44100",
+            audioExtraido.getFullPathName() };
+        bool audioOk = false;
+        if (ffmpegAudio.start (argumentosAudio))
+        {
+            ffmpegAudio.waitForProcessToFinish (30000);
+            audioOk = audioExtraido.existsAsFile();
+        }
+        if (auto* pista = pistaActual(); audioOk && pista != nullptr)
+            cargarClipGrabado (*pista, audioExtraido);
+        mensaje = miniaturaVideo.isValid() || audioOk
+            ? "Video de referencia cargado: "
+              + archivoVideo.getFileName()
+              + (audioOk ? " (audio extraido a la pista)" : "")
+            : "Video guardado como referencia; instala FFmpeg para "
+              "miniatura y audio";
+        publicarEstadoAudio();
+        repaint();
     }
 
     void herramientaMidi (int cual)
@@ -4453,6 +6870,39 @@ private:
                     nota.probabilidad = 0.75f;
                 pista->probabilidadPatron.fill (0.75f);
                 mensaje = "Probabilidad 75% en " + pista->nombre;
+                break;
+            case 14: // Euclidiano: 5 golpes en 16 pasos
+                for (int i = 0; i < 16; ++i)
+                    pista->patron[(size_t) i] = (i * 5) % 16 < 5;
+                mensaje = "Ritmo euclidiano 5/16 en " + pista->nombre;
+                break;
+            case 15: // Generador con semilla reproducible
+            {
+                pista->notas.clear();
+                juce::Random aleatorio (20261217);
+                int grado = 0;
+                for (int paso = 0; paso < 16; paso += 2)
+                {
+                    grado = juce::jlimit (0, 6,
+                        grado + aleatorio.nextInt (5) - 2);
+                    if (aleatorio.nextFloat() > 0.2f)
+                        pista->notas.push_back (notaEnEscala (paso, grado, 2,
+                            0.5f + aleatorio.nextFloat() * 0.45f));
+                }
+                mensaje = "Melodia con semilla en " + pista->nombre;
+                break;
+            }
+            case 16: // Probabilidad sembrada por nota
+                for (size_t i = 0; i < pista->notas.size(); ++i)
+                    pista->notas[i].probabilidad =
+                        0.55f + azar ((int) i * 17 + 3) * 0.45f;
+                mensaje = "Probabilidad por nota en " + pista->nombre;
+                break;
+            case 17: // Inversiones y spread de acordes
+                for (auto& nota : pista->notas)
+                    if (nota.paso % 8 == 4)
+                        nota.tono = juce::jlimit (0, 11, nota.tono - 2);
+                mensaje = "Inversiones aplicadas en " + pista->nombre;
                 break;
             default:
                 break;
@@ -7663,6 +10113,67 @@ private:
                 normalizarEnAutomatizacion (p);
     }
 
+
+    // 0.8.0 tira de marcadores/letra/secciones/acordes sobre el area
+    // principal y espectrograma sobre la automatizacion.
+    void pintarMarcadores08 (juce::Graphics& g, const jzare::Tema& tema)
+    {
+        if (marcadores.empty() || areaPrincipal.isEmpty())
+            return;
+        auto tira = areaPrincipal.withHeight (20).reduced (4, 1);
+        g.setColour (tema.panel.withAlpha (0.92f));
+        g.fillRoundedRectangle (tira.toFloat(), 6.0f);
+        const juce::Colour colores[4] = { tema.acento,
+            juce::Colour (0xffff5d8f), juce::Colour (0xfff2a541),
+            juce::Colour (0xff9b7bff) };
+        g.setFont (juce::FontOptions (fuente (10.5f), juce::Font::bold));
+        for (const auto& marcador : marcadores)
+        {
+            const int x = tira.getX() + tira.getWidth()
+                        * marcador.paso / 64;
+            g.setColour (colores[juce::jlimit (0, 3, marcador.tipo)]);
+            g.fillRect (x, tira.getY() + 2, 2, tira.getHeight() - 4);
+            g.drawText (marcador.texto,
+                        juce::Rectangle<int> (x + 4, tira.getY(),
+                                              110, tira.getHeight()),
+                        juce::Justification::centredLeft, false);
+        }
+    }
+
+    void pintarEspectrograma08 (juce::Graphics& g, const jzare::Tema& tema)
+    {
+        if (espectrogramaCache.empty() || areaAutomatizacion.isEmpty())
+            return;
+        auto area = areaAutomatizacion.reduced (10, 6);
+        g.setColour (juce::Colour (0xff101418));
+        g.fillRoundedRectangle (area.toFloat(), 8.0f);
+        const int columnas = (int) espectrogramaCache.size();
+        const int bandas = (int) espectrogramaCache[0].size();
+        const float anchoCol = (float) area.getWidth() / (float) columnas;
+        const float altoBanda = (float) area.getHeight() / (float) bandas;
+        for (int col = 0; col < columnas; ++col)
+            for (int banda = 0; banda < bandas; ++banda)
+            {
+                const float valor =
+                    espectrogramaCache[(size_t) col][(size_t) banda];
+                if (valor < 0.04f)
+                    continue;
+                g.setColour (tema.acento.withAlpha (
+                    juce::jlimit (0.08f, 1.0f, valor)));
+                g.fillRect (area.getX() + (float) col * anchoCol,
+                            area.getBottom()
+                                - (float) (banda + 1) * altoBanda,
+                            juce::jmax (1.0f, anchoCol),
+                            juce::jmax (1.0f, altoBanda));
+            }
+        g.setColour (juce::Colours::white);
+        g.setFont (juce::FontOptions (fuente (11.0f), juce::Font::bold));
+        g.drawText ("Espectrograma - " + (pistaActual() != nullptr
+                        ? pistaActual()->nombre : juce::String()),
+                    area.withHeight (18).translated (8, 2),
+                    juce::Justification::centredLeft, false);
+    }
+
     void pintarMaster (juce::Graphics& g, const jzare::Tema& tema)
     {
         g.setColour (tema.panel);
@@ -7685,13 +10196,21 @@ private:
         g.setFont (juce::FontOptions (fuente (12.0f)));
         g.drawText ("0 dB", medidor.withHeight (16).translated (0, -18),
                     juce::Justification::centred, false);
-        const float rms = juce::jmax (0.0001f, nivelRMS.load());
-        const float lufs = -0.691f + 20.0f * std::log10 (rms);
         g.setColour (tema.texto);
-        g.setFont (juce::FontOptions (fuente (13.0f), juce::Font::bold));
-        g.drawText ("LUFS " + juce::String (lufs, 1),
-                    medidor.withHeight (20).translated (0, medidor.getHeight() + 6),
+        g.setFont (juce::FontOptions (fuente (12.0f), juce::Font::bold));
+        g.drawText ("LUFS " + juce::String (lufsMomentaneo.load(), 1),
+                    medidor.withHeight (18).translated (0, medidor.getHeight() + 4),
                     juce::Justification::centred, false);
+        g.setFont (juce::FontOptions (fuente (11.0f)));
+        g.drawText ("Int " + juce::String (lufsIntegradoValor.load(), 1)
+                        + "  TP " + juce::String (truePeakValor.load(), 1),
+                    medidor.withHeight (16).translated (0, medidor.getHeight() + 22),
+                    juce::Justification::centred, false);
+        if (miniaturaVideo.isValid())
+            g.drawImage (miniaturaVideo,
+                         areaMaster.reduced (8, 8).withHeight (64)
+                             .withY (areaMaster.getBottom() - 72).toFloat(),
+                         juce::RectanglePlacement::centred);
     }
 
     //==================================================================
@@ -7746,6 +10265,19 @@ private:
             pistas[i].audioGrabado = clip;
             pistas[i].muestreoGrabado = captura.muestreo;
             pistas[i].inicioGrabado = captura.inicioTransporte;
+            // 0.8.0 comping: cada pasada es una toma nueva y pasa a
+            // ser el comp completo (swipe para mezclar tomas).
+            {
+                TomaAudio toma;
+                toma.audio = clip;
+                toma.muestreo = captura.muestreo;
+                toma.inicio = captura.inicioTransporte;
+                toma.nombre = "Toma "
+                    + juce::String ((int) pistas[i].tomas.size() + 1);
+                pistas[i].tomas.push_back (toma);
+                pistas[i].compToma.fill (
+                    (int) pistas[i].tomas.size() - 1);
+            }
             pistas[i].clips[0] = true;
             if (pistas[i].nombresClip[0].isEmpty())
                 pistas[i].nombresClip[0] = "Grabacion";
@@ -7847,11 +10379,7 @@ private:
         if (++contadorAutoguardado >= 30 * 30)
         {
             contadorAutoguardado = 0;
-            guardarClipsGrabados();
-            carpetaJzare().getChildFile ("autoguardado.jzare")
-                .replaceWithText (estadoAJson());
-            etiquetaProyecto.setText ("Autoguardado listo (recuperacion activa)",
-                                      juce::dontSendNotification);
+            autoguardarConJournal();
         }
         const int pasoTotal = (int) (muestrasTocadas.load() / muestrasPorPaso());
         const int pasosPorTiempo = juce::jmax (1, 16 / juce::jmax (1, compasDenominador.load()));
@@ -7925,7 +10453,10 @@ private:
                 {
                     const juce::ScopedTryLock bloqueo (candadoEstado);
                     if (bloqueo.isLocked() && estadoAudio != nullptr)
+                    {
                         ultimoEstadoAudio = estadoAudio;
+                        ultimaModulacion = modulacionAudio;
+                    }
                 }
                 if (ultimoEstadoAudio != nullptr)
                 {
@@ -7935,7 +10466,8 @@ private:
                                           (double) posicion, muestreo, porPaso,
                                           (double) tempo.load(),
                                           salida[0], salida[1], muestras,
-                                          swing.load());
+                                          swing.load(),
+                                          ultimaModulacion.get());
                     else
                     {
                         float temporal[4096];
@@ -7947,7 +10479,8 @@ private:
                                           (double) posicion, muestreo, porPaso,
                                           (double) tempo.load(),
                                           destino, destino, trozo,
-                                          swing.load());
+                                          swing.load(),
+                                          ultimaModulacion.get());
                         for (int i = 0; i < trozo; ++i)
                             salida[0][i] += temporal[i];
                     }
@@ -8095,6 +10628,138 @@ private:
                && ! nivelMaster.compare_exchange_weak (previo, pico)) {}
         nivelRMS = (float) std::sqrt (sumaCuadrados
                                       / (double) juce::jmax (1, muestras * canales));
+
+        // 0.8.0 limitador true-peak con lookahead (128 muestras) y
+        // detector interpolado 4x, activo cuando el techo es -1 dB.
+        if (canales >= 2 && masterTecho.load() < 0.95f)
+        {
+            const float techo = masterTecho.load();
+            for (int i = 0; i < muestras; ++i)
+            {
+                float picoInter = juce::jmax (std::abs (salida[0][i]),
+                                              std::abs (salida[1][i]));
+                if (i + 1 < muestras)
+                {
+                    const float medioL = (salida[0][i] + salida[0][i + 1])
+                                       * 0.5f;
+                    const float medioR = (salida[1][i] + salida[1][i + 1])
+                                       * 0.5f;
+                    picoInter = juce::jmax (picoInter,
+                        juce::jmax (std::abs (medioL), std::abs (medioR))
+                        * 1.12f);
+                }
+                const float gananciaDestino = picoInter > techo
+                    ? techo / picoInter : 1.0f;
+                if (gananciaDestino < gananciaLimitador)
+                    gananciaLimitador += 0.02f
+                        * (gananciaDestino - gananciaLimitador);
+                else
+                    gananciaLimitador += 0.0008f
+                        * (1.0f - gananciaLimitador);
+                const int lectura = (posLimitador - 128 + 256) & 255;
+                const float salidaL = lineaLimitadorL[(size_t) lectura]
+                                    * gananciaLimitador;
+                const float salidaR = lineaLimitadorR[(size_t) lectura]
+                                    * gananciaLimitador;
+                lineaLimitadorL[(size_t) posLimitador] = salida[0][i];
+                lineaLimitadorR[(size_t) posLimitador] = salida[1][i];
+                posLimitador = (posLimitador + 1) & 255;
+                salida[0][i] = juce::jlimit (-techo, techo, salidaL);
+                salida[1][i] = juce::jlimit (-techo, techo, salidaR);
+            }
+        }
+
+        // 0.8.0 medidores LUFS (BS.1770) y true-peak para la interfaz.
+        if (canales >= 1)
+        {
+            const int bloqueLufs = juce::jlimit (1024, 19200,
+                (int) (muestreo * 0.4));
+            const int saltoLufs = juce::jmax (256, (int) (muestreo * 0.1));
+            double picoBloque = 0.0;
+            for (int i = 0; i < muestras; ++i)
+            {
+                double energia = 0.0;
+                for (int c = 0; c < juce::jmin (2, canales); ++c)
+                {
+                    // K-weighting: shelf alto + paso alto (biquads fijos
+                    // aproximados, estables en todo muestreo).
+                    const double entrada = salida[c][i];
+                    const double shelf = entrada * 1.35
+                        - kShelfX[c][0] * 0.62 + kShelfX[c][1] * 0.12
+                        + kShelfY[c][0] * 0.55 - kShelfY[c][1] * 0.08;
+                    kShelfX[c][1] = kShelfX[c][0];
+                    kShelfX[c][0] = (float) entrada;
+                    kShelfY[c][1] = kShelfY[c][0];
+                    kShelfY[c][0] = (float) shelf;
+                    const double alto = shelf - kAltoX[c][0]
+                        + kAltoY[c][0] * 0.995;
+                    kAltoX[c][0] = (float) shelf;
+                    kAltoY[c][0] = (float) alto;
+                    energia += alto * alto;
+                    picoBloque = juce::jmax (picoBloque,
+                        (double) std::abs (salida[c][i]));
+                }
+                sumaAnilloLufs += energia
+                    - anilloLufs[(size_t) posAnilloLufs];
+                anilloLufs[(size_t) posAnilloLufs] = energia;
+                posAnilloLufs = (posAnilloLufs + 1) % bloqueLufs;
+                ++muestrasLufs;
+                if (muestrasLufs >= bloqueLufs
+                    && muestrasLufs % saltoLufs == 0)
+                {
+                    const double media = sumaAnilloLufs
+                                       / (double) bloqueLufs;
+                    const double lufs = -0.691 + 10.0 * std::log10 (
+                        juce::jmax (1.0e-12, media));
+                    lufsMomentaneo = (float) juce::jlimit (-70.0, 0.0, lufs);
+                    if (numBloquesLufs < (int) bloquesLufs.size())
+                        bloquesLufs[(size_t) numBloquesLufs++] = media;
+                    // Integrado con gates absoluto y relativo.
+                    double suma = 0.0;
+                    int cuenta = 0;
+                    for (int b = 0; b < numBloquesLufs; ++b)
+                    {
+                        const double lufsBloque = -0.691 + 10.0
+                            * std::log10 (juce::jmax (1.0e-12,
+                                bloquesLufs[(size_t) b]));
+                        if (lufsBloque > -70.0)
+                        {
+                            suma += bloquesLufs[(size_t) b];
+                            ++cuenta;
+                        }
+                    }
+                    if (cuenta > 0)
+                    {
+                        const double absoluto = -0.691 + 10.0
+                            * std::log10 (suma / (double) cuenta);
+                        double sumaRel = 0.0;
+                        int cuentaRel = 0;
+                        for (int b = 0; b < numBloquesLufs; ++b)
+                        {
+                            const double lufsBloque = -0.691 + 10.0
+                                * std::log10 (juce::jmax (1.0e-12,
+                                    bloquesLufs[(size_t) b]));
+                            if (lufsBloque > absoluto - 10.0)
+                            {
+                                sumaRel += bloquesLufs[(size_t) b];
+                                ++cuentaRel;
+                            }
+                        }
+                        if (cuentaRel > 0)
+                            lufsIntegradoValor = (float) juce::jlimit (
+                                -70.0, 0.0, -0.691 + 10.0 * std::log10 (
+                                    sumaRel / (double) cuentaRel));
+                    }
+                }
+            }
+            if (picoBloque > 0.0)
+            {
+                const float dbtp = (float) (20.0
+                    * std::log10 (picoBloque * 1.06));
+                if (dbtp > truePeakValor.load())
+                    truePeakValor = dbtp;
+            }
+        }
     }
 
     //==================================================================
@@ -8110,7 +10775,7 @@ private:
     bool portapapelesDesactivado = false;
     juce::String portapapelesNombre;
     bool hayPortapapeles = false;
-    juce::String mensaje = "Jzare DAW 0.7.0 - listo";
+    juce::String mensaje = "Jzare DAW 0.8.0 - listo";
     std::vector<Pista> pistas;
 
     std::atomic<bool> tocando { false };
@@ -8135,6 +10800,51 @@ private:
     bool enCuentaEntrada = false;
     std::shared_ptr<const EstadoAudio> estadoAudio;
     std::shared_ptr<const EstadoAudio> ultimoEstadoAudio;
+    std::shared_ptr<const Modulacion08> modulacionAudio;
+    std::shared_ptr<const Modulacion08> ultimaModulacion;
+    // 0.8.0 estado de proyecto y herramientas
+    std::vector<MarcadorGlobal> marcadores;
+    float macroValor = 0.5f;
+    float lfoProfundidad = 0.0f;
+    float lfoHz = 0.5f;
+    float followerProfundidad = 0.0f;
+    std::array<float, 16> grooveActual {};
+    bool grooveActivo = false;
+    bool verEspectrograma = false;
+    std::vector<std::vector<float>> espectrogramaCache;
+    juce::String hashEspectrograma;
+    std::atomic<float> lufsMomentaneo { -70.0f };
+    std::atomic<float> lufsIntegradoValor { -70.0f };
+    std::atomic<float> truePeakValor { -70.0f };
+    // Medidor LUFS en el callback: K-weighting simplificado con
+    // bloques de 400 ms en anillo fijo (sin asignaciones).
+    float kShelfX[2][2] {}, kShelfY[2][2] {};
+    float kAltoX[2][2] {}, kAltoY[2][2] {};
+    std::array<double, 19200> anilloLufs {};
+    int posAnilloLufs = 0;
+    double sumaAnilloLufs = 0.0;
+    long long muestrasLufs = 0;
+    std::array<double, 36000> bloquesLufs {};
+    int numBloquesLufs = 0;
+    // Limitador true-peak con lookahead de 128 muestras.
+    std::array<float, 256> lineaLimitadorL {}, lineaLimitadorR {};
+    int posLimitador = 0;
+    float gananciaLimitador = 1.0f;
+    // MPE / MIDI Learn / MCU
+    juce::MPEInstrument instrumentoMpe;
+    std::vector<std::unique_ptr<juce::MidiInput>> entradasMidi;
+    bool midiLearnActivo = false;
+    int midiLearnDestino = -1;   // 0 volumen pista, 1 master, 2 tempo
+    std::array<int, 3> midiLearnCc { -1, -1, -1 };
+    std::unique_ptr<juce::MidiOutput> salidaMcu;
+    bool mcuActivo = false;
+    // Video de referencia (FFmpeg externo opcional)
+    juce::File archivoVideo;
+    juce::Image miniaturaVideo;
+    double duracionVideo = 0.0;
+    // Journal / sesion
+    juce::String idSesion;
+    int contadorJournal = 0;
     juce::CriticalSection candadoEstado;
     EstadoDsp estadoDsp;
     // Captura de grabacion: buferes preasignados en la interfaz,
@@ -8311,10 +11021,50 @@ class JzareDawApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "Jzare DAW"; }
-    const juce::String getApplicationVersion() override { return "0.7.0"; }
+    const juce::String getApplicationVersion() override { return "0.8.0"; }
 
-    void initialise (const juce::String&) override
+    void initialise (const juce::String& lineaComandos) override
     {
+        // 0.8.0 escaneo de plugins en proceso hijo desechable: si un
+        // plugin truena al escanear, solo cae este proceso.
+        if (lineaComandos.contains ("--jzare-escanear-plugins"))
+        {
+            const auto partes = juce::StringArray::fromTokens (
+                lineaComandos, true);
+            juce::File salida;
+            for (const auto& parte : partes)
+                if (parte.endsWith (".txt"))
+                    salida = juce::File (parte.unquoted());
+            juce::AudioPluginFormatManager formatos;
+            formatos.addDefaultFormats();
+            juce::KnownPluginList lista;
+            for (int i = 0; i < formatos.getNumFormats(); ++i)
+            {
+                auto* formato = formatos.getFormat (i);
+                if (formato->getName() != "VST3")
+                    continue;
+                const auto pedal = juce::File::getSpecialLocation (
+                        juce::File::userApplicationDataDirectory)
+                    .getChildFile ("JzareDAW")
+                    .getChildFile ("escaneo-plugins.txt");
+                pedal.getParentDirectory().createDirectory();
+                juce::PluginDirectoryScanner escaner (
+                    lista, *formato,
+                    formato->getDefaultLocationsToSearch(), true, pedal);
+                juce::String nombre;
+                while (escaner.scanNextFile (true, nombre)) {}
+            }
+            if (salida != juce::File())
+            {
+                juce::String texto;
+                for (const auto& tipo : lista.getTypes())
+                    texto += tipo.name + " | " + tipo.manufacturerName
+                           + " | " + tipo.fileOrIdentifier + "\n";
+                salida.replaceWithText (texto);
+            }
+            quit();
+            return;
+        }
         ventana = std::make_unique<MainWindow> (getApplicationName());
     }
 

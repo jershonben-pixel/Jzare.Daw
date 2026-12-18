@@ -61,60 +61,80 @@ Temas detallados incluidos (ver `docs/TEMAS.md`):
 
 ## Estado
 
-Versión 0.7.0. Novedades de esta versión:
+Versión 0.8.0. Novedades de esta versión (según la investigación
+en `docs/INVESTIGACION-0.8.md`):
 
-- Iconos vectoriales dibujados en toda la interfaz: ya no aparecen
-  signos de interrogación por glifos ausentes. Los botones son
-  símbolos puros (con su significado en el tooltip), excepto los
-  menús Archivo, Insertar y Opciones, que conservan texto.
-  Transporte estilo referencia: triángulo de reproducir, cuadrado
-  de parar y círculo rojo de grabar.
-- Distribución principal ordenada tipo Cakewalk en todos los modos:
-  menú arriba, transporte, inspector a la izquierda, cabeceras de
-  pista con botones funcionales (M, S, armar, monitor, fase y
-  grupo) junto a la línea de tiempo, carpeta a la derecha y
-  consola/automatización abajo. El modo Sesión conserva su
-  cuadrícula con lanzador de escenas y canales verticales con
-  paneo y envíos A/B; el modo Patrones conserva su rack de pasos,
-  playlist y mezclador con ranuras de inserción 1-4. Todo con los
-  colores y la identidad Jzare.
-- Grabación de audio real: se abren las entradas, las pistas
-  armadas capturan en clips (hasta 2 minutos por pista) con cuenta
-  de entrada, monitoreo de baja latencia, onda real del clip en
-  el arreglo y reproducción del clip en el proyecto. Los clips se
-  guardan como WAV junto al proyecto y se recuperan al abrir.
-- Suite nativa de efectos incluida al instalar (sin binarios de
-  terceros), 4 ranuras por pista con editor propio, procesando en
-  vivo y en la exportación: Afinador Jzare (corrección a escala
-  para notas y desplazamiento de tono del clip), compresor
-  óptico, compresor digital, EQ, delay sincronizado, reverb,
-  chorus, saturación, limitador, puerta de ruido y filtro.
-- Envíos y retornos tipo Ableton: cada pista envía a los canales
-  de retorno A Reverb y B Delay (pre/post fader), con nivel y
-  paneo propios en la franja de retornos del mezclador.
-- Importar audio WAV/MP3/FLAC a la pista seleccionada (botón,
-  Archivo o Insertar) y exportar mezcla/stems WAV. Botón para
-  mostrar u ocultar las ondas de audio de los clips.
-- Temas decorados en detalle: Bosque con troncos, hojas y
-  luciérnagas; Océano con olas, burbujas, peces, una ballena y
-  algas; Estudio realista como un cuarto de estudio con paneles,
-  ventana con cortinas, monitores y una consola analógica con
-  perillas, faders y tornillos que al hacer clic abre la ventana
-  de mezcla (en la segunda pantalla si se detecta una; se puede
-  ajustar, achicar y cerrar). Atardecer, Neón, Dorado,
-  Minimalista, Turquesa y Negro arena también tienen su detalle.
-  La ventana del mezclador sigue el tema actual y lleva el
-  crédito "principito" en el pie.
-- Adaptable a PC de escritorio y laptop: ventana redimensionable
-  con límites, barras de desplazamiento donde el contenido no
-  cabe y paneles que se estrechan sin esconder controles.
+- Formato de proyecto versionado v3 con migración desde v1/v2,
+  escritura atómica (temporal + renombrar), autosave con rotación
+  de 5 copias en `autosave/`, journal append-only con hash SHA-256
+  por guardado y marca de sesión para detectar cierre inesperado
+  y recuperar la copia rotada más reciente válida.
+- Render en dos pasadas sobre la foto inmutable del proyecto:
+  PDC (compensación de latencia) por pista según la latencia
+  declarada de su cadena nativa, con retardo también en la ruta
+  de retornos, y sidechain real: una pista puede escuchar a otra
+  como key y el compresor/ducking se alinea en el detector.
+- Generadores y transformaciones MIDI ampliados: ritmo
+  euclidiano, melodía con semilla reproducible, probabilidad por
+  nota sembrada, inversiones/spread, además de humanizar, ajustar
+  a escala, acordes, progresión, strum, ornamentos, stutter y
+  dividir/unir notas.
+- Marcadores, letra, secciones (arranger con rotación de bloques)
+  y pista de acordes manual con chord follow: las notas se
+  cuantizan al acorde vigente en cada paso. Tira visual de
+  marcadores sobre el arreglo y navegación siguiente/anterior.
+- Medidores LUFS BS.1770 (K-weighting, bloques de 400 ms, gates
+  absoluto y relativo; momentáneo e integrado) y true-peak con
+  detector interpolado 4x en el master, más limitador true-peak
+  con lookahead de 128 muestras y techo -1 dBTP.
+- MPE por pista: grabación de notas desde teclado MIDI real con
+  canal por nota y expresión (presión/CC74) sobre la última nota;
+  MIDI Learn genérico (volumen de pista, master, tempo) y
+  superficie de control tipo MCU (faders por pitch bend,
+  mute/solo y transporte con feedback).
+- Lanzamiento de clips con cuantización por pista, micro-fades
+  en los límites y follow actions (siguiente, anterior, repetir,
+  parar, aleatorio) por compases.
+- Automatización aplicada al audio (volumen y envíos de la pista
+  seleccionada, curvas suaves por muestra) y modulación en vivo:
+  LFO, envelope follower (sidechain) y macro.
+- Comping por tomas: cada pasada de grabación crea una toma,
+  swipe por mitades para mezclar tomas por paso y aplanado del
+  comp a un clip. Las tomas se guardan como WAV junto al proyecto.
+- Warp offline con caché por hash: repitch, WSOLA propio
+  (estirar sin cambiar el tono) y slicing por transitorios.
+- Freeze reutilizando el render offline con hash de dependencias
+  (detecta freeze obsoleto) y descongelar sin perder las notas.
+- Groove pool: extracción de groove desde el clip/notas de una
+  pista (mediana por paso) y aplicación al render.
+- Detección de tempo global por autocorrelación de la envolvente
+  de onsets con prior centrado en 120 BPM y candidatos x2/2.
+- Mastering asistido offline sin nube: análisis LUFS/true-peak,
+  EQ correctiva suave, ganancia hacia -14 LUFS con techo
+  -1 dBTP y exportación `*_master.wav`.
+- Espectrograma de la pista seleccionada (FFT propia) y
+  atenuación espectral offline por banda (STFT overlap-add, no
+  destructivo).
+- Audio a MIDI monofónico (YIN + segmentación) y de batería
+  (onsets clasificados por banda: bombo/caja/charles).
+- Autotune en vivo: detección YIN, cuantización a escala con
+  retune según cantidad y resíntesis granular tipo TD-PSOLA que
+  preserva formantes; latencia declarada al PDC.
+- Escaneo de plugins en proceso hijo desechable (este mismo
+  ejecutable con bandera): un plugin que truene al escanear no
+  tumba el DAW.
+- Vídeo de referencia vía FFmpeg externo si está instalado:
+  miniatura en el master y audio extraído a la pista; sin FFmpeg
+  se guarda la referencia y se avisa, sin fallar.
 
-Pendiente conocido: la grabación MIDI de teclado externo todavía
-no captura notas (la de audio sí), el plugin VST3 sigue siendo un
-solo insert global además de la suite nativa, la automatización
-todavía no se aplica al audio y el clip grabado se repite en
-bucle sobre el patrón de 16 pasos en vez de vivir en una región
-de arreglo con inicio/fin propios.
+Pendiente conocido (honesto): separación de stems no incluida
+(requiere modelo externo grande; no se simula), multicore por
+ramas no incluido (el render sigue monohilo con foto inmutable),
+el plugin VST3 sigue siendo un solo insert global además de la
+suite nativa, el clip grabado se repite en bucle sobre el patrón
+de 16 pasos en vez de vivir en una región de arreglo con
+inicio/fin propios, y la automatización se aplica a la pista
+seleccionada (volumen/envíos), no a todos los parámetros.
 
 ## Compilar
 
