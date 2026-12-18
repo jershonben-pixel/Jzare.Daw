@@ -21752,13 +21752,13 @@ private:
     static const EfectoNativo& efectoSlot11 (const Pista& pista, int slot)
     {
         return slot < 4 ? pista.efectos[(size_t) juce::jlimit (0, 3, slot)]
-                        : pista.efectosExtra[
+                        : pista.efectosExtra11[
                               (size_t) juce::jlimit (0, 5, slot - 4)];
     }
     static EfectoNativo& efectoSlot11 (Pista& pista, int slot)
     {
         return slot < 4 ? pista.efectos[(size_t) juce::jlimit (0, 3, slot)]
-                        : pista.efectosExtra[
+                        : pista.efectosExtra11[
                               (size_t) juce::jlimit (0, 5, slot - 4)];
     }
 
@@ -23359,7 +23359,7 @@ private:
     float latenciaMs11 (const Pista& pista) const
     {
         int muestras = 0;
-        if (! pista.desactivarFx)
+        if (! pista.desactivarFx11)
             for (int slot = 0; slot < 10; ++slot)
             {
                 const auto& fx = efectoSlot11 (pista, slot);
