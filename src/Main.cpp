@@ -22866,10 +22866,10 @@ private:
                                             (int) pistas.size()))
                 continue;
             auto caja = rectClipLista11 (geo, clip);
-            const auto& fuente = pistas[(size_t) juce::jlimit (
+            const auto& pistaFuente = pistas[(size_t) juce::jlimit (
                 0, (int) pistas.size() - 1, clip.fuente)];
             const auto color = pistas[(size_t) clip.fila].colorClips11
-                ? pistas[(size_t) clip.fila].color : fuente.color;
+                ? pistas[(size_t) clip.fila].color : pistaFuente.color;
             g.setColour (clip.silenciado ? color.withAlpha (0.25f)
                                          : color.withAlpha (0.85f));
             g.fillRoundedRectangle (caja.toFloat(), 6.0f);
@@ -22879,7 +22879,7 @@ private:
             g.drawText ((clip.tipo == 0 ? "Patron "
                          : clip.tipo == 1 ? "Audio " : "Auto ")
                             + (clip.nombre.isNotEmpty() ? clip.nombre
-                                                        : fuente.nombre)
+                                                        : pistaFuente.nombre)
                             + (clip.unico ? " (unico)" : ""),
                         caja.reduced (6, 2),
                         juce::Justification::topLeft, false);
@@ -22888,7 +22888,7 @@ private:
                 {
                     const int pasoFuente = ((paso
                         + clip.desplazamiento) % 16 + 16) % 16;
-                    if (! fuente.patron[(size_t) pasoFuente])
+                    if (! pistaFuente.patron[(size_t) pasoFuente])
                         continue;
                     const int x = caja.getX() + paso * geo.pasoAncho;
                     g.fillRect (x + 1, caja.getBottom() - 10,
@@ -22907,9 +22907,9 @@ private:
                               (float) caja.getBottom() - 4.0f);
                 g.strokePath (curva, juce::PathStrokeType (2.0f));
             }
-            else if (! fuente.picosGrabados.empty())
+            else if (! pistaFuente.picosGrabados.empty())
             {
-                const auto& picos = fuente.picosGrabados;
+                const auto& picos = pistaFuente.picosGrabados;
                 for (int px = 0; px < caja.getWidth(); px += 3)
                 {
                     const size_t indice = (size_t) juce::jmin (
