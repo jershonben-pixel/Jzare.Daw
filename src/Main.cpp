@@ -12,9 +12,12 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
+#include <utility>
 #include <vector>
 
 // Jzare DAW 0.9.0 - tres modos con navegacion unificada.
@@ -1893,6 +1896,7 @@ inline void dibujarIcono (juce::Graphics& g, IconoJzare icono,
             break;
         }
         case IconoJzare::microfono:
+        {
             g.fillRoundedRectangle (cx - w * 0.16f, y, w * 0.32f, h * 0.52f,
                                     w * 0.16f);
             juce::Path arco;
@@ -1903,6 +1907,7 @@ inline void dibujarIcono (juce::Graphics& g, IconoJzare icono,
             g.strokePath (arco, juce::PathStrokeType (trazo));
             linea (cx, y + h * 0.8f, cx, y + h);
             break;
+        }
         case IconoJzare::fase:
             g.drawEllipse (r.reduced (w * 0.08f), trazo);
             linea (x + w * 0.18f, y + h * 0.82f, x + w * 0.82f, y + h * 0.18f);
@@ -7991,7 +7996,7 @@ private:
         auto proceso = std::make_shared<juce::ChildProcess>();
         const juce::StringArray argumentos {
             ejecutable.getFullPathName(),
-            "--jzare-escanear-plugins",
+            juce::String ("--jzare-escanear-plugins"),
             salida.getFullPathName() };
         if (! proceso->start (argumentos))
         {
@@ -8058,8 +8063,11 @@ private:
         miniatura.deleteFile();
         juce::ChildProcess ffmpeg;
         const juce::StringArray argumentos {
-            "ffmpeg", "-y", "-i", archivoVideo.getFullPathName(),
-            "-ss", "1", "-frames:v", "1", miniatura.getFullPathName() };
+            juce::String ("ffmpeg"), juce::String ("-y"),
+            juce::String ("-i"), archivoVideo.getFullPathName(),
+            juce::String ("-ss"), juce::String ("1"),
+            juce::String ("-frames:v"), juce::String ("1"),
+            miniatura.getFullPathName() };
         if (ffmpeg.start (argumentos))
         {
             ffmpeg.waitForProcessToFinish (15000);
@@ -8071,8 +8079,11 @@ private:
             "video-audio.wav");
         juce::ChildProcess ffmpegAudio;
         const juce::StringArray argumentosAudio {
-            "ffmpeg", "-y", "-i", archivoVideo.getFullPathName(),
-            "-vn", "-ac", "1", "-ar", "44100",
+            juce::String ("ffmpeg"), juce::String ("-y"),
+            juce::String ("-i"), archivoVideo.getFullPathName(),
+            juce::String ("-vn"), juce::String ("-ac"),
+            juce::String ("1"), juce::String ("-ar"),
+            juce::String ("44100"),
             audioExtraido.getFullPathName() };
         bool audioOk = false;
         if (ffmpegAudio.start (argumentosAudio))
@@ -13067,7 +13078,7 @@ private:
         std::vector<Panel09::Fila> filas;
         filas.push_back ({ juce::String ("Consejo del dia: ")
                                + consejos[dia % 7],
-                           "Pruébalo desde la paleta Ctrl+K",
+                           "Pruebalo desde la paleta Ctrl+K",
                            [this] { mostrarPaleta09(); } });
         filas.push_back ({ "Novedades 0.9.0",
                            "Comandos Ctrl+K, inicio/plantillas, captura "
