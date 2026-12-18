@@ -61,7 +61,78 @@ Temas detallados incluidos (ver `docs/TEMAS.md`):
 
 ## Estado
 
-Versión 0.9.1 (auditoría de grabación: clip ya no suena antes de su inicio ni deriva, punch en su sitio, entradas 1-8 reales, sidecars únicos atómicos guardados al terminar la toma, undo de tomas, monitoreo parado, aviso de clipping, compensación de latencia, MIDI con octava/duración/pedal/quantize correcto, retrospectiva con ventana y duración, hotplug MIDI, botones Grabar/Audio/MIDI sincronizados con modos separados, freeze real, sesión tras el limitador). Pendiente honesto: bucle de grabación por vueltas (hoy captura continua), estéreo In1/2 (grabación mono), editor de tono nota a nota, colaboración en tiempo real. Base 0.9.0: Novedades de esta versión (según la investigación
+Versión 1.0.0 (investigación en `docs/INVESTIGACION-1.0.md`:
+edición de audio profunda, diseño sonoro y MIDI profundo, con
+prioridad a la mejor calidad de audio posible).
+
+- **Edición de audio:** cortar en cabezal con snap a paso por cero,
+  recorte destructivo y no destructivo, ripple, nudge de clip y de
+  notas, slip/slide/roll, duplicar bucle, cerrar huecos, sanar
+  separaciones, playlists alternativas, crossfades con 5 curvas
+  (igual potencia incluida), fades y micro-fades anti-click,
+  ganancia de clip pre-insertos, normalizar por pico/RMS/LUFS y
+  relativo entre pistas, DC offset, polaridad, modos de canal
+  (mono/izq/der/swap/mid/side), transitorios a rejilla o a MIDI,
+  strip silence con histéresis (con o sin ripple), rebanadas a
+  sampler, marcadores warp desde transitorios con cuantización y
+  groove a audio, elástico multitrack con fase bloqueada, comping
+  swipe por pasos con aplanado, envolventes de clip
+  (ganancia/panorama/tono/filtro), bounce-in-place con cola,
+  reversa con cola, alineación de fase por correlación con
+  sugerencia de polaridad, zoom a muestra con onda rectificada y
+  escala log, lápiz de muestra, restauración de-click/de-crackle/
+  de-hum 50-60 Hz/de-noise espectral con escucha del residuo,
+  brocha y lazo espectral por bandas y alineación vocal por DTW.
+- **Diseño sonoro:** sampler profundo (capas de velocidad con
+  cruce, round robin, keyswitch, articulaciones, legato, bucle
+  con fundido, modo granular), tabla de onda dibujable con morph,
+  unison, FM/AM/anillo, moldeo, sub y ruido; síntesis sustractiva,
+  aditiva, distorsión de fase, cuerda/placa/tubo físicos y batería
+  sintetizada de 8 voces; 19 efectos creativos nuevos (nube
+  granular, congelar espectral, vocoder, armonizador, formante,
+  bitcrush, distorsión con curva, peine, vocal, phaser, flanger,
+  coro conjunto, delays ping-pong/cinta/multitoma, reverbs
+  shimmer/inversa/puerta, glitch), matriz de modulación (LFO
+  dibujable, MSEG, pasos, S&H, follower, macros bipolares),
+  presets con morph A/B, aleatorio con semilla y bloqueos,
+  resample a sampler, capas enlazadas y sidechain creativa.
+- **MIDI:** pinceles de acorde/escala/arpegio/strum/flam, líneas y
+  curvas de notas, rampas y compresión de velocidad, carriles
+  CC/bend/presión con formas, thinning y suavizado, dividir/unir
+  notas, portapapeles con pegar fusionando/reemplazando/
+  insertando, cuantizar con fuerza/swing/groove/finales,
+  humanizar con semilla, legato y duración fija, transposición
+  diatónica, inversión/retrogrado/espejo, detección de acorde,
+  conducción de voces, escala plegada, pista fantasma, mapa de
+  batería, carriles de probabilidad/ratchet/microtiming,
+  expresión MPE por nota, articulaciones, editor lógico,
+  partitura/tablatura en texto, alias enlazados y bucle MIDI.
+  Atajos nuevos: Ctrl+E cortar, Ctrl+J unir, Q cuantizar,
+  H humanizar, coma/punto nudge. Todo también en menús y en la
+  paleta Ctrl+K (comandos 51-72).
+- **Calidad de audio (prioridad):** procesamiento interno en
+  float con margen (sin recorte entre etapas) y análisis
+  LUFS/true-peak en doble precisión; exportación y sidecars WAV
+  de 24 bits con dither TPDF al cuantizar; saturación
+  sobremuestreada x2 con bloqueo de DC; distorsión con curva
+  sobremuestreada; parámetros de efectos suavizados por bloque y
+  coeficiente de filtro interpolado (sin zipper ni clicks);
+  denormales expulsados en envolventes y filtro; limitador master
+  true-peak con lookahead y techo -1 dBTP; micro-fades anti-click
+  en bordes de clip y crossfades de igual potencia; gain staging
+  y normalización relativa; alineación de fase por correlación.
+  Límites honestos: el clip sigue siendo mono por pista (el modo
+  de canal actúa sobre la salida estéreo), el sobremuestreo es x2
+  con interpolación simple (no polifásico), la conversión de
+  muestreo al importar usa la del lector de JUCE, y varias
+  herramientas 1.0 se operan por paneles de acciones sobre el
+  ciclo de 16 pasos (no hay selección libre con ratón ni carriles
+  dibujables píxel a píxel todavía).
+- Formato de proyecto v5 con migración desde versiones anteriores
+  (valores neutros por defecto) y deshacer completo de las
+  operaciones nuevas (sidecars únicos por derivado).
+
+Base 0.9.1 (auditoría de grabación: clip ya no suena antes de su inicio ni deriva, punch en su sitio, entradas 1-8 reales, sidecars únicos atómicos guardados al terminar la toma, undo de tomas, monitoreo parado, aviso de clipping, compensación de latencia, MIDI con octava/duración/pedal/quantize correcto, retrospectiva con ventana y duración, hotplug MIDI, botones Grabar/Audio/MIDI sincronizados con modos separados, freeze real, sesión tras el limitador). Pendiente honesto: bucle de grabación por vueltas (hoy captura continua), estéreo In1/2 (grabación mono), editor de tono nota a nota, colaboración en tiempo real. Base 0.9.0: Novedades de esa versión (según la investigación
 en `docs/INVESTIGACION-0.9.md`, todo lo implementable sin
 excepción en esta etapa):
 
