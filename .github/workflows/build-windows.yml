@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -19,3 +22,13 @@ jobs:
         with:
           name: Jzare-DAW-Windows
           path: build/JzareDAW_artefacts/Release/**
+      - name: Empaquetar
+        shell: pwsh
+        run: Compress-Archive -Path build/JzareDAW_artefacts/Release/* -DestinationPath Jzare-DAW-Windows.zip
+      - name: Publicar release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete v1.1.0 --yes --cleanup-tag 2>$null
+          gh release create v1.1.0 Jzare-DAW-Windows.zip --title "Jzare DAW 1.1.0" --notes "Jzare DAW 1.1.0 para Windows. Descomprime y ejecuta Jzare DAW.exe"
